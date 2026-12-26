@@ -1,0 +1,207 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import type {
+  HuntSummary,
+  JobRecord,
+  MatchItem,
+  WorkModePreference,
+} from '../shared/types.ts';
+
+export interface TelegramSession {
+  chatId: string;
+  cvText: string;
+  workModePreference: WorkModePreference;
+  includeRestricted: boolean;
+  rejectionReasons: string[];
+  lastMatches: MatchItem[];
+  pendingApplyJobId: string | null;
+  pendingGapQuestion: string | null;
+  updatedAt: string;
+}
+
+export interface LatestApplyPack {
+  jobTitle: string;
+  company: string;
+  jobUrl: string;
+  pack: import('../shared/types.ts').ApplyPackResponse;
+  createdAt: string;
+}
+
+interface StoreShape {
+  jobs: Record<string, JobRecord>;
+  lastHuntSummary: HuntSummary | null;
+  telegramSessions: Record<string, TelegramSession>;
+  latestApplyPack: LatestApplyPack | null;
+}
+
+const DATA_DIR = path.resolve(process.cwd(), '.data');
+const STORE_PATH = path.resolve(DATA_DIR, 'scout-store.json');
+
+function ensureStorePathSafe(): void {
+  if (!STORE_PATH.startsWith(DATA_DIR + path.sep)) {
+    throw new Error('Resolved store path escapes .data directory.');
+  }
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+}
+
+let state: StoreShape | null = null;
+
+function createEmptyStore(): StoreShape {
+  return {
+    jobs: {},
+    lastHuntSummary: null,
+    telegramSessions: {},
+    latestApplyPack: null,
+  };
+}
+
+function loadStore(): StoreShape {
+  if (state) return state;
+  try {
+    ensureStorePathSafe();
+    if (fs.existsSync(STORE_PATH)) {
+      const raw = fs.readFileSync(STORE_PATH, 'utf8');
+      const parsed = JSON.parse(raw) as Partial<StoreShape>;
+      state = {
+        jobs: parsed.jobs && typeof parsed.jobs === 'object' ? parsed.jobs : {},
+        lastHuntSummary: parsed.lastHuntSummary ?? null,
+        telegramSessions:
+          parsed.telegramSessions && typeof parsed.telegramSessions === 'object'
+            ? parsed.telegramSessions
+            : {},
+        latestApplyPack: parsed.latestApplyPack ?? null,
+      };
+      return state;
+    }
+  } catch (err) {
+    console.warn('Scout store load fallback to empty state:', err instanceof Error ? err.message : err);
+  }
+  state = createEmptyStore();
+  return state;
+}
+
+function persistStore(current: StoreShape): void {
+  try {
+    ensureStorePathSafe();
+    const tmpPath = path.resolve(DATA_DIR, `scout-store.${process.pid}.${Date.now()}.tmp`);
+    if (!tmpPath.startsWith(DATA_DIR + path.sep)) {
+      throw new Error('Temp path escapes .data directory.');
+    }
+    fs.writeFileSync(tmpPath, JSON.stringify(current, null, 2), 'utf8');
+    fs.renameSync(tmpPath, STORE_PATH);
+  } catch (err) {
+    console.warn('Scout store persist warning:', err instanceof Error ? err.message : err);
+  }
+}
+
+export function getAllJobs(): JobRecord[] {
+  const store = loadStore();
+  return Object.values(store.jobs).sort((a, b) => {
+    const aTime = Date.parse(a.screenedAt || '') || 0;
+    const bTime = Date.parse(b.screenedAt || '') || 0;
+    if (bTime !== aTime) return bTime - aTime;
+    return Number(b.is_safe) - Number(a.is_safe);
+  });
+}
+
+export function getJobById(id: string): JobRecord | undefined {
+  const store = loadStore();
+  return Object.values(store.jobs).find((job) => job.id === id);
+}
+
+export function hasDedupeKey(dedupeKey: string): boolean {
+  const store = loadStore();
+  return Boolean(store.jobs[dedupeKey]);
+}
+
+export function upsertJobs(newJobs: JobRecord[]): void {
+  const store = loadStore();
+  for (const job of newJobs) {
+    store.jobs[job.dedupeKey] = job;
+  }
+  persistStore(store);
+}
+
+export function getLastHuntSummary(): HuntSummary | null {
+  return loadStore().lastHuntSummary;
+}
+
+export function setLastHuntSummary(summary: HuntSummary): void {
+  const store = loadStore();
+  store.lastHuntSummary = summary;
+  persistStore(store);
+}
+
+export function getTelegramSession(chatId: string): TelegramSession {
+  const store = loadStore();
+  const existing = store.telegramSessions[chatId];
+  if (existing) return existing;
+  const fresh: TelegramSession = {
+    chatId,
+    cvText: '',
+    workModePreference: 'remote',
+    includeRestricted: false,
+    rejectionReasons: [],
+    lastMatches: [],
+    pendingApplyJobId: null,
+    pendingGapQuestion: null,
+    updatedAt: new Date().toISOString(),
+  };
+  store.telegramSessions[chatId] = fresh;
+  persistStore(store);
+  return fresh;
+}
+
+export function updateTelegramSession(
+  chatId: string,
+  patch: Partial<Omit<TelegramSession, 'chatId'>>
+): TelegramSession {
+  const store = loadStore();
+  const current = getTelegramSession(chatId);
+  const updated: TelegramSession = {
+    ...current,
+    ...patch,
+    updatedAt: new Date().toISOString(),
+  };
+  store.telegramSessions[chatId] = updated;
+  persistStore(store);
+  return updated;
+}
+
+export function computePoolStats(jobs: JobRecord[]): {
+  safeVerified: number;
+  flaggedOrRestricted: number;
+  scamCount: number;
+  restrictedRemoteCount: number;
+} {
+  let safeVerified = 0;
+  let flaggedOrRestricted = 0;
+  let scamCount = 0;
+  let restrictedRemoteCount = 0;
+
+  for (const job of jobs) {
+    if (!job.is_safe) {
+      scamCount++;
+      flaggedOrRestricted++;
+    } else if (job.eligibility_scope === 'restricted_remote') {
+      restrictedRemoteCount++;
+      flaggedOrRestricted++;
+    } else {
+      safeVerified++;
+    }
+  }
+
+  return { safeVerified, flaggedOrRestricted, scamCount, restrictedRemoteCount };
+}
+
+export function getLatestApplyPack(): LatestApplyPack | null {
+  return loadStore().latestApplyPack ?? null;
+}
+
+export function setLatestApplyPack(entry: LatestApplyPack): void {
+  const store = loadStore();
+  store.latestApplyPack = entry;
+  persistStore(store);
+}

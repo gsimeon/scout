@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Scout Auto-Fill</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header class="header">
+      <div class="brand">
+        <svg viewBox="0 0 36 36" fill="none" class="logo" aria-hidden="true">
+          <rect width="36" height="36" rx="9" fill="#0f172a" />
+          <rect x="0.75" y="0.75" width="34.5" height="34.5" rx="8.25" stroke="#10b981" stroke-opacity="0.55" stroke-width="1.5" />
+          <circle cx="18" cy="18" r="8.5" stroke="#334155" stroke-width="1.5" />
+          <path d="M18 9.5A8.5 8.5 0 0 1 26.5 18" stroke="#10b981" stroke-width="2" stroke-linecap="round" />
+          <path d="M21.8 14.2L19.4 19.4L14.2 21.8L16.6 16.6L21.8 14.2Z" fill="#10b981" />
+        </svg>
+        <div>
+          <h1>Scout Auto-Fill</h1>
+          <p class="subtitle">Human-in-the-loop form filler</p>
+        </div>
+      </div>
+    </header>
+
+    <main class="container">
+      <div class="field">
+        <label for="serverUrl">Scout App URL</label>
+        <input
+          id="serverUrl"
+          type="url"
+          placeholder="https://your-scout-app.run.app"
+          spellcheck="false"
+        />
+      </div>
+
+      <div class="field">
+        <div class="label-row">
+          <label for="cvText">Your CV Text (stored locally in Chrome)</label>
+          <button id="saveCvBtn" type="button" class="link-btn">Save</button>
+        </div>
+        <textarea
+          id="cvText"
+          rows="4"
+          placeholder="Paste your CV once to tailor &amp; fill any job tab directly."
+        ></textarea>
+      </div>
+
+      <div class="actions">
+        <button id="pullLatestBtn" type="button" class="btn btn-secondary">
+          Pull Latest Pack from Scout
+        </button>
+        <button id="tailorFillBtn" type="button" class="btn btn-primary">
+          Tailor Current Tab &amp; Fill Form
+        </button>
+      </div>
+
+      <div id="statusBox" class="status hidden" role="status"></div>
+
+      <section id="packPreview" class="pack hidden">
+        <div class="pack-head">
+          <strong id="packRole">Selected Role</strong>
+          <span id="packCompany" class="muted"></span>
+        </div>
+        <p id="packHeadline" class="headline"></p>
+        <div class="pack-actions">
+          <button id="fillOnlyBtn" type="button" class="btn btn-primary btn-sm">
+            Fill Form Again
+          </button>
+          <button id="copyCoverBtn" type="button" class="btn btn-secondary btn-sm">
+            Copy Cover Note
+          </button>
+          <button id="copyWhyBtn" type="button" class="btn btn-secondary btn-sm">
+            Copy Why This Role
+          </button>
+        </div>
+      </section>
+
+      <footer class="footer">
+        Never auto-clicks Submit. Attach your tailored PDF, review EEO/CAPTCHA fields, then submit.
+      </footer>
+    </main>
+
+    <script src="popup.js"></script>
+  </body>
+</html>

@@ -1,0 +1,83 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import JSZip from 'jszip';
+import type { NextFunction, Request, Response } from 'express';
+import { getLatestApplyPack } from '../store.ts';
+
+const EXTENSION_DIR = path.resolve(process.cwd(), 'extension');
+const EXTENSION_FILES = ['manifest.json', 'popup.html', 'popup.css', 'popup.js', 'README.txt'];
+
+export function extensionCorsMiddleware(req: Request, res: Response, next: NextFunction): void {
+  const origin = req.header('origin');
+  if (origin && origin.startsWith('chrome-extension://')) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  }
+  if (req.method === 'OPTIONS' && origin && origin.startsWith('chrome-extension://')) {
+    res.status(204).end();
+    return;
+  }
+  next();
+}
+
+export function handleGetLatestPack(_req: Request, res: Response): void {
+  res.json({
+    latest: getLatestApplyPack(),
+  });
+}
+
+function resolveRequestOrigin(req: Request): string {
+  const protoHeader = req.header('x-forwarded-proto')?.split(',')[0]?.trim();
+  const hostHeader = req.header('x-forwarded-host')?.split(',')[0]?.trim() || req.header('host');
+  if (hostHeader) {
+    const isLocal = /^localhost(?::|$)|^127\.0\.0\.1(?::|$)/.test(hostHeader);
+    const proto =
+      protoHeader === 'https' || protoHeader === 'http'
+        ? protoHeader
+        : isLocal
+          ? 'http'
+          : req.protocol || 'https';
+    return `${proto}://${hostHeader}`;
+  }
+  const envUrl = process.env.APP_URL?.trim();
+  if (envUrl && (envUrl.startsWith('https://') || envUrl.startsWith('http://'))) {
+    try {
+      return new URL(envUrl).origin;
+    } catch {
+      return '';
+    }
+  }
+  return '';
+}
+
+export async function handleDownloadExtensionZip(req: Request, res: Response): Promise<void> {
+  try {
+    const zip = new JSZip();
+    const origin = resolveRequestOrigin(req);
+
+    for (const fileName of EXTENSION_FILES) {
+      const resolved = path.resolve(EXTENSION_DIR, fileName);
+      if (!resolved.startsWith(EXTENSION_DIR + path.sep) || !fs.existsSync(resolved)) {
+        continue;
+      }
+      let content = fs.readFileSync(resolved, 'utf8');
+      if (fileName === 'popup.js' && origin) {
+        content = content.replace(
+          "const DEFAULT_SERVER_URL = '';",
+          `const DEFAULT_SERVER_URL = ${JSON.stringify(origin)};`
+        );
+      }
+      zip.file(fileName, content);
+    }
+
+    const buffer = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', 'attachment; filename="scout-chrome-extension.zip"');
+    res.send(buffer);
+  } catch (err) {
+    console.error('/api/extension/download error:', err instanceof Error ? err.message : err);
+    res.status(500).json({ error: 'Unable to package Chrome extension right now.' });
+  }
+}

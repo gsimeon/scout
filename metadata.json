@@ -1,0 +1,6 @@
+{
+  "name": "Scout",
+  "description": "Ethical, zero-noise AI job hunting and career co-pilot with live multi-source screening, a Telegram bot simulator, and a webhook backend.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,19 @@
+{
+  "manifest_version": 3,
+  "name": "Scout Auto-Fill Co-Pilot",
+  "version": "1.0.0",
+  "description": "Connects your real browser to Scout's /api/apply-pack endpoint to tailor answers and fill job application forms safely without auto-submitting.",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "storage"
+  ],
+  "host_permissions": [
+    "https://*/*",
+    "http://*/*"
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Scout Auto-Fill"
+  }
+}
