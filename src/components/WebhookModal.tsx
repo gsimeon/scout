@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Check, Copy, ExternalLink, Webhook, X } from 'lucide-react';
 
 interface WebhookModalProps {
@@ -7,8 +7,39 @@ interface WebhookModalProps {
   telegramConfigured: boolean;
 }
 
+interface PollingStatus {
+  running: boolean;
+  startedAt: string | null;
+  lastPollAt: string | null;
+  lastError: string | null;
+  processedCount: number;
+}
+
 export function WebhookModal({ open, onClose, telegramConfigured }: WebhookModalProps) {
   const [copiedKey, setCopiedKey] = useState<'url' | 'curl' | null>(null);
+  const [polling, setPolling] = useState<PollingStatus | null>(null);
+  const [toggling, setToggling] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    const loadStatus = async () => {
+      try {
+        const res = await fetch('/api/telegram/status');
+        if (!res.ok) return;
+        const data = (await res.json()) as { polling?: PollingStatus };
+        if (active && data.polling) setPolling(data.polling);
+      } catch {
+        // Ignore transient status fetch failure
+      }
+    };
+    void loadStatus();
+    const timer = window.setInterval(() => void loadStatus(), 4000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [open]);
 
   if (!open) return null;
 
@@ -27,6 +58,21 @@ export function WebhookModal({ open, onClose, telegramConfigured }: WebhookModal
     }
   };
 
+  const togglePolling = async (action: 'start' | 'stop') => {
+    setToggling(true);
+    try {
+      const res = await fetch('/api/telegram/polling', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action }),
+      });
+      const data = (await res.json()) as { polling?: PollingStatus };
+      if (data.polling) setPolling(data.polling);
+    } finally {
+      setToggling(false);
+    }
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm"
@@ -36,14 +82,14 @@ export function WebhookModal({ open, onClose, telegramConfigured }: WebhookModal
       onClick={onClose}
     >
       <div
-        className="w-full max-w-xl rounded-xl border border-slate-800 bg-[#111827] shadow-2xl"
+        className="w-full max-w-xl max-h-[90vh] overflow-y-auto rounded-xl border border-slate-800 bg-[#111827] shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between border-b border-slate-800 px-6 py-4">
+        <div className="sticky top-0 z-10 flex items-center justify-between border-b border-slate-800 bg-[#111827] px-6 py-4">
           <div className="flex items-center gap-2.5">
             <Webhook className="h-4 w-4 text-emerald-400" />
             <h2 id="webhook-modal-title" className="text-base font-semibold text-slate-100">
-              Live Telegram Webhook
+              Live Telegram &amp; Extension
             </h2>
           </div>
           <button
@@ -56,7 +102,26 @@ export function WebhookModal({ open, onClose, telegramConfigured }: WebhookModal
           </button>
         </div>
 
-        <div className="space-y-5 px-6 py-5 text-sm text-slate-300">
+        <div className="space-y-4 px-6 py-5 text-sm text-slate-300">
+          <div className="space-y-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-xs text-slate-300">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="font-semibold text-emerald-100">Scout Auto-Fill Chrome Extension</p>
+              <a
+                href="/api/extension/download"
+                download="scout-chrome-extension.zip"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-emerald-500 whitespace-nowrap"
+              >
+                Download .zip
+              </a>
+            </div>
+            <p className="text-slate-300/90">
+              On desktop Chrome: unzip the file, open <span className="font-mono text-emerald-200">chrome://extensions</span>, turn on{' '}
+              <span className="text-slate-100">Developer mode</span>, and click{' '}
+              <span className="text-slate-100">Load unpacked</span>. If this preview blocks downloads, send{' '}
+              <span className="font-mono text-emerald-200">/extension</span> in Telegram to receive the .zip directly.
+            </p>
+          </div>
+
           <div className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-900/70 px-4 py-3">
             <span className="text-slate-300">Server Token Status</span>
             <span
@@ -66,6 +131,40 @@ export function WebhookModal({ open, onClose, telegramConfigured }: WebhookModal
             >
               {telegramConfigured ? 'TELEGRAM_BOT_TOKEN detected' : 'Not configured yet'}
             </span>
+          </div>
+
+          <div className="rounded-lg border border-slate-800 bg-slate-900/70 px-4 py-3 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="text-xs font-semibold text-slate-100">
+                  Preview Long Polling (No Publishing Needed)
+                </p>
+                <p className="text-[11px] text-slate-400">
+                  {polling?.running
+                    ? `Active · ${polling.processedCount} update(s) handled`
+                    : 'Stopped — start polling to reply to your Telegram bot while preview is open'}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={!telegramConfigured || toggling}
+                onClick={() => togglePolling(polling?.running ? 'stop' : 'start')}
+                className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors disabled:opacity-50 whitespace-nowrap ${
+                  polling?.running
+                    ? 'border border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700'
+                    : 'bg-emerald-600 text-white hover:bg-emerald-500'
+                }`}
+              >
+                {toggling
+                  ? 'Updating...'
+                  : polling?.running
+                    ? 'Stop Polling'
+                    : 'Start Polling'}
+              </button>
+            </div>
+            {polling?.lastError && (
+              <p className="text-[11px] text-amber-300">{polling.lastError}</p>
+            )}
           </div>
 
           <div className="space-y-2">
@@ -129,7 +228,9 @@ export function WebhookModal({ open, onClose, telegramConfigured }: WebhookModal
             <p>
               Commands: <span className="font-mono text-slate-300">/start</span>,{' '}
               <span className="font-mono text-slate-300">/hunt</span>,{' '}
-              <span className="font-mono text-slate-300">/matches</span>, plus text, PDF, or TXT CV messages.
+              <span className="font-mono text-slate-300">/matches</span>,{' '}
+              <span className="font-mono text-slate-300">/autofill</span>,{' '}
+              <span className="font-mono text-slate-300">/extension</span>, plus text, PDF, or TXT CV messages.
             </p>
             <p>
               Inline callbacks: <span className="font-mono text-slate-300">mode:*</span>,{' '}
@@ -141,24 +242,6 @@ export function WebhookModal({ open, onClose, telegramConfigured }: WebhookModal
               Add <span className="font-mono text-slate-200">TELEGRAM_BOT_TOKEN</span> and optional{' '}
               <span className="font-mono text-slate-200">TELEGRAM_WEBHOOK_SECRET</span> inside{' '}
               <span className="text-slate-200">Settings &gt; Secrets</span>.
-            </p>
-          </div>
-
-          <div className="space-y-2 border-t border-slate-800 pt-4 text-xs text-slate-400">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="font-medium text-slate-200">Scout Auto-Fill Chrome Extension</p>
-              <a
-                href="/api/extension/download"
-                download="scout-chrome-extension.zip"
-                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 text-xs font-semibold text-emerald-200 transition-colors hover:bg-emerald-500/25 whitespace-nowrap"
-              >
-                Download .zip
-              </a>
-            </div>
-            <p>
-              Unzip, open <span className="font-mono text-slate-300">chrome://extensions</span>, enable{' '}
-              <span className="text-slate-200">Developer mode</span>, and click{' '}
-              <span className="text-slate-200">Load unpacked</span> to auto-fill Greenhouse, Lever, Ashby, and other job forms straight from your browser.
             </p>
           </div>
 

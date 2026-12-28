@@ -116,7 +116,7 @@ export default function App() {
               onClick={() => setWebhookOpen(true)}
               className="rounded-lg border border-slate-800 px-3 py-2 text-xs font-medium text-slate-300 transition-colors hover:bg-slate-800 hover:text-slate-100 md:hidden whitespace-nowrap shrink-0"
             >
-              Webhook
+              Bot &amp; Ext
             </button>
             <button
               type="button"

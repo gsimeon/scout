@@ -13,6 +13,8 @@ const packPreview = document.getElementById('packPreview');
 const packRoleEl = document.getElementById('packRole');
 const packCompanyEl = document.getElementById('packCompany');
 const packHeadlineEl = document.getElementById('packHeadline');
+const packJsonInput = document.getElementById('packJsonInput');
+const loadJsonBtn = document.getElementById('loadJsonBtn');
 
 let currentPackData = null;
 
@@ -25,6 +27,17 @@ function setBusy(busy) {
   pullLatestBtn.disabled = busy;
   tailorFillBtn.disabled = busy;
   fillOnlyBtn.disabled = busy;
+  if (loadJsonBtn) loadJsonBtn.disabled = busy;
+}
+
+async function parseScoutJsonResponse(res) {
+  const ct = (res.headers.get('content-type') || '').toLowerCase();
+  if (res.redirected || !ct.includes('application/json')) {
+    throw new Error(
+      'Preview login blocked direct access. Publish the app for 1-click pull, OR paste your pack JSON below (from Copy Pack JSON or Telegram /packjson).'
+    );
+  }
+  return res.json();
 }
 
 function normalizeServerUrl(raw) {
@@ -249,8 +262,11 @@ pullLatestBtn.addEventListener('click', async () => {
     await chrome.storage.local.set({ serverUrl: origin });
     setStatus('Pulling latest prepared pack from Scout...');
 
-    const res = await fetch(`${origin}/api/extension/latest-pack`, { method: 'GET' });
-    const data = await res.json();
+    const res = await fetch(`${origin}/api/extension/latest-pack`, {
+      method: 'GET',
+      credentials: 'include',
+    });
+    const data = await parseScoutJsonResponse(res);
     if (!res.ok) {
       throw new Error(data.error || `Server responded ${res.status}`);
     }
@@ -289,10 +305,11 @@ tailorFillBtn.addEventListener('click', async () => {
     setStatus(`Calling Scout /api/apply-pack for ${job.title}...`);
     const res = await fetch(`${origin}/api/apply-pack`, {
       method: 'POST',
+      credentials: 'include',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ cvText, job }),
     });
-    const pack = await res.json();
+    const pack = await parseScoutJsonResponse(res);
     if (!res.ok || !pack.tailored_cv || !pack.cover_note) {
       throw new Error(pack.error || 'Could not tailor application pack.');
     }
@@ -341,5 +358,39 @@ copyWhyBtn.addEventListener('click', async () => {
   await navigator.clipboard.writeText(text);
   setStatus('"Why this role" answer copied to clipboard.', 'ok');
 });
+
+if (loadJsonBtn) {
+  loadJsonBtn.addEventListener('click', async () => {
+    setBusy(true);
+    try {
+      const raw = (packJsonInput?.value || '').trim();
+      if (!raw) throw new Error('Paste the Scout Pack JSON first.');
+      let parsed;
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        throw new Error('That text is not valid JSON. Copy the full Pack JSON from Scout or /packjson.');
+      }
+      const entry = parsed?.latest?.pack
+        ? parsed.latest
+        : parsed?.pack
+          ? parsed
+          : parsed?.tailored_cv && parsed?.cover_note
+            ? { jobTitle: 'Saved Role', company: '', jobUrl: '', pack: parsed }
+            : null;
+      if (!entry) {
+        throw new Error('JSON is missing pack details (tailored_cv / cover_note).');
+      }
+      await chrome.storage.local.set({ latestPack: entry });
+      renderPack(entry);
+      setStatus(`Loaded ${entry.jobTitle || 'Pack'}${entry.company ? ` at ${entry.company}` : ''}. Filling form...`);
+      await injectAndFill(entry);
+    } catch (err) {
+      setStatus(err instanceof Error ? err.message : 'Unable to load Pack JSON.', 'err');
+    } finally {
+      setBusy(false);
+    }
+  });
+}
 
 loadInitialState();

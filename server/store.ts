@@ -34,12 +34,14 @@ interface StoreShape {
   latestApplyPack: LatestApplyPack | null;
 }
 
-const DATA_DIR = path.resolve(process.cwd(), '.data');
+const DATA_DIR = process.env.VERCEL
+  ? path.resolve('/tmp', 'scout-data')
+  : path.resolve(process.cwd(), '.data');
 const STORE_PATH = path.resolve(DATA_DIR, 'scout-store.json');
 
 function ensureStorePathSafe(): void {
   if (!STORE_PATH.startsWith(DATA_DIR + path.sep)) {
-    throw new Error('Resolved store path escapes .data directory.');
+    throw new Error('Resolved store path escapes data directory.');
   }
   if (!fs.existsSync(DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, { recursive: true });

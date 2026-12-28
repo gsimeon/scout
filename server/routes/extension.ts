@@ -11,6 +11,7 @@ export function extensionCorsMiddleware(req: Request, res: Response, next: NextF
   const origin = req.header('origin');
   if (origin && origin.startsWith('chrome-extension://')) {
     res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
     res.setHeader('Vary', 'Origin');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
@@ -52,27 +53,31 @@ function resolveRequestOrigin(req: Request): string {
   return '';
 }
 
+export async function buildExtensionZipBuffer(origin: string): Promise<Buffer> {
+  const zip = new JSZip();
+
+  for (const fileName of EXTENSION_FILES) {
+    const resolved = path.resolve(EXTENSION_DIR, fileName);
+    if (!resolved.startsWith(EXTENSION_DIR + path.sep) || !fs.existsSync(resolved)) {
+      continue;
+    }
+    let content = fs.readFileSync(resolved, 'utf8');
+    if (fileName === 'popup.js' && origin) {
+      content = content.replace(
+        "const DEFAULT_SERVER_URL = '';",
+        `const DEFAULT_SERVER_URL = ${JSON.stringify(origin)};`
+      );
+    }
+    zip.file(fileName, content);
+  }
+
+  return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+}
+
 export async function handleDownloadExtensionZip(req: Request, res: Response): Promise<void> {
   try {
-    const zip = new JSZip();
     const origin = resolveRequestOrigin(req);
-
-    for (const fileName of EXTENSION_FILES) {
-      const resolved = path.resolve(EXTENSION_DIR, fileName);
-      if (!resolved.startsWith(EXTENSION_DIR + path.sep) || !fs.existsSync(resolved)) {
-        continue;
-      }
-      let content = fs.readFileSync(resolved, 'utf8');
-      if (fileName === 'popup.js' && origin) {
-        content = content.replace(
-          "const DEFAULT_SERVER_URL = '';",
-          `const DEFAULT_SERVER_URL = ${JSON.stringify(origin)};`
-        );
-      }
-      zip.file(fileName, content);
-    }
-
-    const buffer = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+    const buffer = await buildExtensionZipBuffer(origin);
     res.setHeader('Content-Type', 'application/zip');
     res.setHeader('Content-Disposition', 'attachment; filename="scout-chrome-extension.zip"');
     res.send(buffer);

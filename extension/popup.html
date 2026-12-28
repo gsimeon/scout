@@ -57,6 +57,20 @@
 
       <div id="statusBox" class="status hidden" role="status"></div>
 
+      <details class="paste-pack">
+        <summary>Can&apos;t pull automatically? Paste Pack JSON</summary>
+        <div class="paste-body">
+          <textarea
+            id="packJsonInput"
+            rows="3"
+            placeholder="Paste JSON from Copy Pack JSON (Scout app) or /packjson (Telegram)."
+          ></textarea>
+          <button id="loadJsonBtn" type="button" class="btn btn-secondary btn-sm">
+            Load JSON &amp; Fill Form
+          </button>
+        </div>
+      </details>
+
       <section id="packPreview" class="pack hidden">
         <div class="pack-head">
           <strong id="packRole">Selected Role</strong>

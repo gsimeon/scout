@@ -67,6 +67,17 @@ export function ApplyPackCard({
     void copyText(`${id}-script`, script);
   };
 
+  const handleCopyPackJson = () => {
+    const payload = JSON.stringify({
+      jobTitle,
+      company,
+      jobUrl,
+      pack,
+      createdAt: new Date().toISOString(),
+    });
+    void copyText(`${id}-json`, payload);
+  };
+
   return (
     <div className="max-w-[97%] overflow-hidden rounded-xl border border-emerald-500/35 bg-[#152236] animate-msg-in">
       <div className="flex items-center justify-between gap-2 border-b border-slate-800/90 bg-[#121d2e] px-3.5 py-2.5">
@@ -154,15 +165,32 @@ export function ApplyPackCard({
 
           {showAutofill && (
             <div className="space-y-2.5 border-t border-slate-800/80 px-3 py-2.5 text-xs">
-              <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+              <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
                 <a
                   href="/api/extension/download"
                   download="scout-chrome-extension.zip"
                   className="inline-flex items-center justify-center gap-1.5 rounded-md bg-emerald-600/20 border border-emerald-500/40 px-2.5 py-2 text-[11px] font-semibold text-emerald-200 transition-colors hover:bg-emerald-600/30 whitespace-nowrap"
                 >
                   <Download className="h-3.5 w-3.5 shrink-0" />
-                  Chrome Extension (.zip)
+                  Extension (.zip)
                 </a>
+                <button
+                  type="button"
+                  onClick={handleCopyPackJson}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-md border border-slate-700 bg-slate-800/80 px-2.5 py-2 text-[11px] font-medium text-slate-200 transition-colors hover:bg-slate-700 whitespace-nowrap"
+                >
+                  {copiedKey === `${id}-json` ? (
+                    <>
+                      <Check className="h-3.5 w-3.5 text-emerald-400" />
+                      JSON Copied
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3.5 w-3.5" />
+                      Copy Pack JSON
+                    </>
+                  )}
+                </button>
                 <button
                   type="button"
                   onClick={handleCopyScript}
@@ -176,16 +204,15 @@ export function ApplyPackCard({
                   ) : (
                     <>
                       <Terminal className="h-3.5 w-3.5" />
-                      Copy Console Script
+                      Console Script
                     </>
                   )}
                 </button>
               </div>
 
               <p className="text-[11px] leading-relaxed text-slate-400">
-                Best option: download the <strong className="text-slate-300">Chrome Extension (.zip)</strong>, load it once at{' '}
-                <span className="font-mono text-slate-300">chrome://extensions</span> (Developer mode → Load unpacked), open the employer&apos;s form, and tap{' '}
-                <strong className="text-slate-300">Pull Latest Pack</strong>.
+                Open the employer&apos;s form, click the <strong className="text-slate-300">Scout Chrome extension</strong>, and tap{' '}
+                <strong className="text-slate-300">Pull Latest Pack</strong> (or paste <strong className="text-slate-300">Copy Pack JSON</strong> if the app isn&apos;t published yet).
               </p>
 
               {quickFields.length > 0 && (
