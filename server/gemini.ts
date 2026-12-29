@@ -53,9 +53,16 @@ async function sleep(ms: number): Promise<void> {
 
 export async function generateStructuredJson<T>(options: {
   systemInstruction: string;
-  input: string | Array<{ type: 'text'; text: string } | { type: 'document'; mime_type: string; data: string }>;
+  input:
+    | string
+    | Array<
+        | { type: 'text'; text: string }
+        | { type: 'document'; mime_type: string; data: string }
+        | { type: 'audio'; mime_type: string; data: string }
+      >;
   schema: Record<string, unknown>;
   thinkingLevel?: 'minimal' | 'low' | 'medium' | 'high';
+  model?: string;
 }): Promise<T> {
   const ai = getGeminiClient();
   const maxAttempts = 3;
@@ -63,7 +70,7 @@ export async function generateStructuredJson<T>(options: {
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
       const interaction = await ai.interactions.create({
-        model: SCOUT_MODEL,
+        model: options.model ?? SCOUT_MODEL,
         input: options.input,
         system_instruction: options.systemInstruction,
         generation_config: {

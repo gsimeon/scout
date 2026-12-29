@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   applyPackSchema,
   huntSchema,
+  interviewAnswerSchema,
+  interviewStartSchema,
   manualJobSchema,
   markAppliedSchema,
   matchSchema,
@@ -130,6 +132,52 @@ describe('Zod request schemas', () => {
       expect(markAppliedSchema.safeParse({ packId: 'pack_abc123' }).success).toBe(true);
       expect(markAppliedSchema.safeParse({ packId: '' }).success).toBe(false);
       expect(markAppliedSchema.safeParse({ packId: 'a'.repeat(121) }).success).toBe(false);
+    });
+  });
+
+  describe('interviewStartSchema & interviewAnswerSchema', () => {
+    const validCv = 'Senior TypeScript engineer with 7 years building APIs and cloud services.';
+    const validJob = { title: 'Staff Engineer', company: 'Monzo' };
+
+    it('accepts valid interview start payload with defaults', () => {
+      const parsed = interviewStartSchema.safeParse({ cvText: validCv, job: validJob });
+      expect(parsed.success).toBe(true);
+      if (parsed.success) {
+        expect(parsed.data.mode).toBe('behavioral');
+        expect(parsed.data.totalQuestions).toBe(4);
+      }
+    });
+
+    it('accepts text or audio interview answers and rejects empty both', () => {
+      expect(
+        interviewAnswerSchema.safeParse({
+          cvText: validCv,
+          job: validJob,
+          mode: 'technical',
+          question: 'How would you scale a webhook ingestion pipeline?',
+          answerText: 'I would use an idempotent queue backed by retries and dead-letter monitoring.',
+        }).success
+      ).toBe(true);
+
+      expect(
+        interviewAnswerSchema.safeParse({
+          cvText: validCv,
+          job: validJob,
+          mode: 'behavioral',
+          question: 'Tell me about a tough trade-off you led.',
+          audioBase64: 'A'.repeat(150),
+          audioMimeType: 'audio/ogg',
+        }).success
+      ).toBe(true);
+
+      expect(
+        interviewAnswerSchema.safeParse({
+          cvText: validCv,
+          job: validJob,
+          mode: 'behavioral',
+          question: 'Tell me about a tough trade-off you led.',
+        }).success
+      ).toBe(false);
     });
   });
 });

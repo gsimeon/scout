@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import express, { type Express } from 'express';
 import {
   getAllJobs,
@@ -6,16 +7,19 @@ import {
   recordApplyPack,
 } from './store.ts';
 import {
+  evaluateInterviewAnswer,
   extractCvFromPdf,
   runApplyPack,
   runHunt,
   runManualJob,
   runMatch,
   runWebSearch,
+  startInterviewSession,
 } from './services/scout.ts';
 import {
   getTelegramPollingStatus,
   handleTelegramWebhook,
+  runInstantJobAlerts,
   sendTelegramNotice,
   startTelegramPolling,
   stopTelegramPolling,
@@ -28,6 +32,8 @@ import {
 import {
   applyPackSchema,
   huntSchema,
+  interviewAnswerSchema,
+  interviewStartSchema,
   manualJobSchema,
   markAppliedSchema,
   matchSchema,
@@ -77,6 +83,24 @@ const webSearchLimiter = createRateLimiter({
   keyPrefix: 'web-search',
   message: 'Web search limit reached (max 5 searches per 5 minutes). Please wait before searching again.',
 });
+
+const interviewLimiter = createRateLimiter({
+  windowMs: 5 * 60 * 1000,
+  max: 24,
+  keyPrefix: 'interview',
+  message: 'Interview coach rate limit reached. Please wait a minute before sending more answers.',
+});
+
+function verifyCronSecret(req: express.Request): boolean {
+  const configured = process.env.CRON_SECRET?.trim();
+  if (!configured) return false;
+  const bearer = req.header('authorization')?.replace(/^Bearer\s+/i, '').trim() ?? '';
+  const header = req.header('x-cron-secret')?.trim() || bearer;
+  const a = Buffer.from(configured, 'utf8');
+  const b = Buffer.from(header, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
 
 export function createApiApp(): Express {
   const app = express();
@@ -284,6 +308,64 @@ export function createApiApp(): Express {
     }
     res.status(400).json({ error: 'Use action "start" or "stop".' });
   });
+
+  app.post('/api/interview/start', interviewLimiter, async (req, res) => {
+    const parsed = interviewStartSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      const msg = parsed.error.issues[0]?.message || 'Invalid interview start request.';
+      res.status(400).json({ error: msg });
+      return;
+    }
+    try {
+      const started = await startInterviewSession(parsed.data);
+      res.json(started);
+    } catch (err) {
+      console.error('/api/interview/start error:', err instanceof Error ? err.message : err);
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to start interview coach right now.',
+      });
+    }
+  });
+
+  app.post('/api/interview/answer', interviewLimiter, async (req, res) => {
+    const parsed = interviewAnswerSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      const msg = parsed.error.issues[0]?.message || 'Invalid interview answer payload.';
+      res.status(400).json({ error: msg });
+      return;
+    }
+    try {
+      const feedback = await evaluateInterviewAnswer(parsed.data);
+      res.json(feedback);
+    } catch (err) {
+      console.error('/api/interview/answer error:', err instanceof Error ? err.message : err);
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to evaluate interview answer right now.',
+      });
+    }
+  });
+
+  const handleCronAlerts: express.RequestHandler = async (req, res) => {
+    if (!process.env.CRON_SECRET?.trim()) {
+      res.status(503).json({ error: 'CRON_SECRET is not configured on the server.' });
+      return;
+    }
+    if (!verifyCronSecret(req)) {
+      res.status(401).json({ error: 'Unauthorized cron trigger.' });
+      return;
+    }
+    try {
+      const result = await runInstantJobAlerts();
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      console.error('/api/cron/alerts error:', err instanceof Error ? err.message : err);
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to execute job alerts check.',
+      });
+    }
+  };
+  app.get('/api/cron/alerts', handleCronAlerts);
+  app.post('/api/cron/alerts', handleCronAlerts);
 
   return app;
 }

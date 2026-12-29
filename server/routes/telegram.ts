@@ -1,7 +1,9 @@
 import crypto from 'node:crypto';
 import type { Request, Response } from 'express';
-import type { ApplyPackResponse, WorkModePreference } from '../../shared/types.ts';
+import type { ApplyPackResponse, InterviewMode, JobRecord, WorkModePreference } from '../../shared/types.ts';
 import {
+  createDefaultAlertPreferences,
+  getAlertSubscribedSessions,
   getJobById,
   getLatestApplyPack,
   getTelegramSession,
@@ -9,8 +11,16 @@ import {
   recordApplyPack,
   updateTelegramSession,
 } from '../store.ts';
-import { extractCvFromPdf, runApplyPack, runHunt, runMatch } from '../services/scout.ts';
-import { buildTailoredCvPdfBuffer } from '../services/pdf.ts';
+import {
+  evaluateInterviewAnswer,
+  extractCvFromPdf,
+  runApplyPack,
+  runHunt,
+  runManualJob,
+  runMatch,
+  startInterviewSession,
+} from '../services/scout.ts';
+import { buildCoverLetterPdfBuffer, buildTailoredCvPdfBuffer } from '../services/pdf.ts';
 import { buildExtensionZipBuffer } from './extension.ts';
 
 interface TelegramMessage {
@@ -22,6 +32,19 @@ interface TelegramMessage {
     file_id: string;
     file_name?: string;
     mime_type?: string;
+    file_size?: number;
+  };
+  voice?: {
+    file_id: string;
+    duration?: number;
+    mime_type?: string;
+    file_size?: number;
+  };
+  audio?: {
+    file_id: string;
+    duration?: number;
+    mime_type?: string;
+    file_name?: string;
     file_size?: number;
   };
 }
@@ -209,7 +232,8 @@ async function sendApplyPackToTelegram(
   company: string,
   jobUrl: string,
   pack: ApplyPackResponse,
-  packId?: string
+  packId?: string,
+  jobId?: string
 ): Promise<void> {
   const applyLink = getDirectFormUrl(jobUrl);
   const f = pack.form_fields;
@@ -246,7 +270,7 @@ async function sendApplyPackToTelegram(
     f?.whyThisRole ? `\nWhy This Role:\n${f.whyThisRole}` : '',
     qaLines ? `\nTailored Form Answers:\n${qaLines}` : '',
     applyLink ? `\nDirect Application Form:\n${applyLink}` : '',
-    '\nDesktop Chrome Extension: open the application form, click "Pull Latest Pack from Scout" to auto-fill all fields & custom Q&As, review, and click Submit yourself.\n\nSend /autofill anytime or /packjson for a JSON file.',
+    '\nDesktop Chrome Extension: open the application form, click "Pull Latest Pack from Scout" to auto-fill all fields & custom Q&As, review, and click Submit yourself.\n\nSend /autofill anytime, /prep to practice interviewing, or /packjson for a JSON file.',
   ]
     .filter(Boolean)
     .join('\n');
@@ -255,8 +279,15 @@ async function sendApplyPackToTelegram(
   if (applyLink && (applyLink.startsWith('https://') || applyLink.startsWith('http://'))) {
     keyboardRows.push([{ text: '🚀 Open Application Form', url: applyLink }]);
   }
+  const actionRow: Array<Record<string, string>> = [];
+  if (jobId) {
+    actionRow.push({ text: '🎤 Practice Interview', callback_data: `prep:${jobId}` });
+  }
   if (packId) {
-    keyboardRows.push([{ text: '✅ Mark Applied', callback_data: `applied:${packId}` }]);
+    actionRow.push({ text: '✅ Mark Applied', callback_data: `applied:${packId}` });
+  }
+  if (actionRow.length > 0) {
+    keyboardRows.push(actionRow);
   }
 
   await sendText(
@@ -265,7 +296,28 @@ async function sendApplyPackToTelegram(
     keyboardRows.length > 0 ? { inline_keyboard: keyboardRows } : undefined
   );
 
-  // 3) Deliver the tailored ATS CV as a real downloadable PDF inside Telegram
+  // 3) Deliver the formatted Cover Letter PDF
+  try {
+    const { buffer, fileName } = buildCoverLetterPdfBuffer({
+      fullName: fullName || pack.tailored_cv.fullName,
+      contactLine: pack.tailored_cv.contactLine,
+      jobTitle,
+      company,
+      coverNote: pack.cover_note,
+      whyThisRole: f?.whyThisRole,
+      smartAnswers: f?.smartAnswers,
+    });
+    await sendPdfDocument(
+      chatId,
+      buffer,
+      fileName,
+      `Tailored Cover Letter & Gap Answers for ${jobTitle} at ${company}`
+    );
+  } catch (clErr) {
+    console.warn('Telegram Cover Letter PDF warning:', sanitizeErrorMessage(clErr));
+  }
+
+  // 4) Deliver the tailored ATS CV as a real downloadable PDF inside Telegram
   try {
     const { buffer, fileName } = buildTailoredCvPdfBuffer(pack.tailored_cv, company);
     await sendPdfDocument(
@@ -277,6 +329,158 @@ async function sendApplyPackToTelegram(
   } catch (pdfErr) {
     console.warn('Telegram PDF delivery warning:', sanitizeErrorMessage(pdfErr));
   }
+}
+
+function extractFirstHttpUrl(text: string): string | null {
+  const match = text.match(/https?:\/\/[^\s<>()"']+/i);
+  if (!match) return null;
+  const cleaned = match[0].replace(/[.,;:!?]+$/, '');
+  try {
+    const parsed = new URL(cleaned);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+function formatAlertStatus(chatId: string): string {
+  const session = getTelegramSession(chatId);
+  const prefs = session.alertPreferences ?? createDefaultAlertPreferences();
+  return [
+    `Instant Job Alerts: ${prefs.enabled ? 'ON ✅' : 'OFF'}`,
+    `• Work mode: ${session.workModePreference}`,
+    `• Keyword filter: ${prefs.query || '(any matching role)'}`,
+    `• Greenhouse boards: ${prefs.greenhouseSlugs || '(none)'}`,
+    `• Lever boards: ${prefs.leverSlugs || '(none)'}`,
+    `• Ashby boards: ${prefs.ashbySlugs || '(none)'}`,
+    `• Last alert check: ${prefs.lastAlertAt ? new Date(prefs.lastAlertAt).toUTCString() : 'Not yet'}`,
+    '',
+    'Commands:',
+    '/alerts on  — turn on alerts',
+    '/alerts off — pause alerts',
+    '/alerts boards greenhouse monzo,linear',
+    '/alerts query typescript remote',
+    '/alerts test — run a live check right now',
+  ].join('\n');
+}
+
+function resolveJobForChat(chatId: string, jobId: string): JobRecord | null {
+  const session = getTelegramSession(chatId);
+  const match = session.lastMatches.find((m) => m.job_id === jobId);
+  if (match?.job) return match.job;
+  return getJobById(jobId) ?? null;
+}
+
+async function sendInterviewFeedbackToTelegram(
+  chatId: string,
+  jobTitle: string,
+  company: string,
+  feedback: Awaited<ReturnType<typeof evaluateInterviewAnswer>>
+): Promise<void> {
+  const lines = [
+    feedback.transcript ? `Heard: "${feedback.transcript.slice(0, 500)}"\n` : '',
+    `Score: ${feedback.score}/10  (Q${feedback.question_number}/${feedback.total_questions})`,
+    `\nStrengths:\n${feedback.strengths.map((s) => `• ${s}`).join('\n')}`,
+    `\nSharpen Next Time:\n${feedback.improvements.map((s) => `• ${s}`).join('\n')}`,
+    feedback.sample_answer ? `\nStronger Sample Answer (CV-grounded):\n${feedback.sample_answer}` : '',
+    feedback.completed
+      ? `\nSession complete for ${jobTitle} at ${company}! Send /prep anytime to run another round.`
+      : `\nNext Question (${feedback.question_number + 1}/${feedback.total_questions}):\n${feedback.next_question}\n\nReply with text or a voice note (or /stopprep to exit).`,
+  ].filter(Boolean);
+  await sendText(chatId, lines.join('\n'));
+}
+
+export async function runInstantJobAlerts(options?: {
+  onlyChatId?: string;
+}): Promise<{ chatsChecked: number; alertsSent: number; checkedAt: string }> {
+  const allTargets = options?.onlyChatId
+    ? [getTelegramSession(options.onlyChatId)]
+    : getAlertSubscribedSessions();
+
+  let alertsSent = 0;
+  const checkedAt = new Date().toISOString();
+
+  for (const session of allTargets) {
+    const prefs = session.alertPreferences ?? createDefaultAlertPreferences();
+    if (!options?.onlyChatId && !prefs.enabled) continue;
+
+    const hunted = await runHunt({
+      greenhouseSlugs: prefs.greenhouseSlugs || undefined,
+      leverSlugs: prefs.leverSlugs || undefined,
+      ashbySlugs: prefs.ashbySlugs || undefined,
+      query: prefs.query || undefined,
+      regionFocus: prefs.regionFocus,
+    });
+
+    const seen = new Set(prefs.seenJobIds ?? []);
+    const keywords = prefs.query
+      .toLowerCase()
+      .split(/\s+/)
+      .filter((w) => w.length >= 2);
+
+    const freshMatches = hunted.jobs
+      .filter((job) => job.active && job.is_safe && !seen.has(job.id))
+      .filter((job) => {
+        if (session.workModePreference === 'remote') {
+          if (job.work_mode !== 'remote') return false;
+          if (job.eligibility_scope === 'restricted_remote' && !session.includeRestricted) {
+            return false;
+          }
+          return true;
+        }
+        if (session.workModePreference === 'hybrid') {
+          return job.work_mode === 'hybrid' || job.work_mode === 'onsite';
+        }
+        return true;
+      })
+      .filter((job) => {
+        if (keywords.length === 0) return true;
+        const hay = `${job.title} ${job.company} ${job.clean_summary} ${job.location}`.toLowerCase();
+        return keywords.some((kw) => hay.includes(kw));
+      })
+      .sort((a, b) => {
+        const atsRank = (s: string) =>
+          s === 'greenhouse' || s === 'lever' || s === 'ashby' ? 0 : 1;
+        return atsRank(a.source) - atsRank(b.source);
+      })
+      .slice(0, 5);
+
+    for (const job of freshMatches) {
+      const card = [
+        `🔔 New Matching Role (${job.source.toUpperCase()})`,
+        `${job.title} · ${job.company}`,
+        `${job.location} · ${job.work_mode}`,
+        '',
+        job.clean_summary,
+        '',
+        job.url,
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      await sendText(session.chatId, card, {
+        inline_keyboard: [
+          [
+            { text: '👍 Prepare / Apply', callback_data: `apply:${job.id}` },
+            { text: '🎤 Prep Interview', callback_data: `prep:${job.id}` },
+          ],
+          [{ text: '👎 Not for me', callback_data: `reject:${job.id}` }],
+        ],
+      });
+      seen.add(job.id);
+      alertsSent++;
+    }
+
+    updateTelegramSession(session.chatId, {
+      alertPreferences: {
+        ...prefs,
+        seenJobIds: Array.from(seen).slice(-200),
+        lastAlertAt: checkedAt,
+      },
+    });
+  }
+
+  return { chatsChecked: allTargets.length, alertsSent, checkedAt };
 }
 
 export interface TelegramPollingStatus {
@@ -413,6 +617,68 @@ export async function processTelegramUpdate(update: TelegramUpdate): Promise<voi
       } else {
         await sendText(chatId, 'Could not find that pack in memory. It may have cleared after a server restart.');
       }
+    } else if (data.startsWith('prep:')) {
+      const jobId = data.slice(5).trim();
+      const job = resolveJobForChat(chatId, jobId);
+      if (!job) {
+        await sendText(chatId, 'That job is no longer in memory. Send /hunt or paste the job link directly.');
+      } else if (!session.cvText.trim()) {
+        await sendText(chatId, 'Upload or paste your CV first so I can tailor your mock interview questions.');
+      } else {
+        await sendText(
+          chatId,
+          `Choose your mock interview mode for ${job.title} at ${job.company}:`,
+          {
+            inline_keyboard: [
+              [
+                { text: '💻 Technical', callback_data: `prepmode:${job.id}:technical` },
+                { text: '🤝 Behavioral', callback_data: `prepmode:${job.id}:behavioral` },
+              ],
+            ],
+          }
+        );
+      }
+    } else if (data.startsWith('prepmode:')) {
+      const parts = data.split(':');
+      const jobId = parts[1] ?? '';
+      const mode: InterviewMode = parts[2] === 'technical' ? 'technical' : 'behavioral';
+      const job = resolveJobForChat(chatId, jobId);
+      if (!job) {
+        await sendText(chatId, 'That job is no longer in memory. Send /matches or paste the job link.');
+      } else if (!session.cvText.trim()) {
+        await sendText(chatId, 'Upload or paste your CV first before starting interview prep.');
+      } else {
+        await sendText(chatId, `Starting ${mode} mock interview for ${job.title} at ${job.company}...`);
+        const started = await startInterviewSession({
+          cvText: session.cvText,
+          job,
+          mode,
+          totalQuestions: 4,
+        });
+        updateTelegramSession(chatId, {
+          pendingApplyJobId: null,
+          pendingGapQuestion: null,
+          activeInterview: {
+            jobId: job.id,
+            jobTitle: job.title,
+            company: job.company,
+            mode,
+            currentQuestion: started.question,
+            questionNumber: 1,
+            totalQuestions: started.totalQuestions,
+            previousQuestions: [started.question],
+          },
+        });
+        await sendText(
+          chatId,
+          `Interview Prep Coach (${mode}) · Q1/${started.totalQuestions}\n\n${started.question}\n\nReply with text OR send a Telegram voice note! Send /stopprep to exit anytime.`
+        );
+      }
+    } else if (data === 'alerts:on' || data === 'alerts:off') {
+      const enabled = data === 'alerts:on';
+      const prefs = session.alertPreferences ?? createDefaultAlertPreferences();
+      updateTelegramSession(chatId, { alertPreferences: { ...prefs, enabled } });
+      await sendText(chatId, formatAlertStatus(chatId));
     }
     return;
   }
@@ -426,12 +692,111 @@ export async function processTelegramUpdate(update: TelegramUpdate): Promise<voi
   const cmd = normalizeCommand(text);
 
   if (cmd === '/start') {
-    updateTelegramSession(chatId, { pendingApplyJobId: null, pendingGapQuestion: null });
+    updateTelegramSession(chatId, {
+      pendingApplyJobId: null,
+      pendingGapQuestion: null,
+      activeInterview: null,
+    });
     await sendText(
       chatId,
-      'Welcome to Scout — your ethical, zero-noise job hunter.\n\n1. Choose your preferred work mode below.\n2. Upload your CV (.pdf / .txt) or paste it directly here.\n3. Send /hunt to pull live jobs, then /matches to score top roles.\n4. Tap Prepare / Apply for your tailored PDF CV & Auto-Fill Kit (or send /autofill anytime).',
+      'Welcome to Scout — your ethical, zero-noise job hunter.\n\n1. Choose your work mode below & upload your CV (.pdf / .txt).\n2. Send /hunt & /matches to score live jobs — or paste ANY job link for an instant Cover Letter PDF & Auto-Fill Kit.\n3. Send /prep to practice text or voice-note interviews.\n4. Send /alerts on to get pinged for new Greenhouse/Lever/Ashby roles.',
       workModeKeyboard()
     );
+  } else if (cmd === '/stopprep') {
+    updateTelegramSession(chatId, { activeInterview: null });
+    await sendText(chatId, 'Interview prep session ended. Send /prep anytime to start another round.');
+  } else if (cmd === '/prep') {
+    if (!session.cvText.trim()) {
+      await sendText(chatId, 'Upload or paste your CV first so I can coach your answers.');
+      return;
+    }
+    const requestedJobId = text.split(/\s+/).slice(1).join(' ').trim();
+    if (requestedJobId) {
+      const job = resolveJobForChat(chatId, requestedJobId);
+      if (!job) {
+        await sendText(chatId, `I couldn't find job ID "${requestedJobId}". Send /matches or paste the job link.`);
+        return;
+      }
+      await sendText(chatId, `Choose mock interview mode for ${job.title} at ${job.company}:`, {
+        inline_keyboard: [
+          [
+            { text: '💻 Technical', callback_data: `prepmode:${job.id}:technical` },
+            { text: '🤝 Behavioral', callback_data: `prepmode:${job.id}:behavioral` },
+          ],
+        ],
+      });
+      return;
+    }
+    const choices: Array<{ text: string; callback_data: string }> = [];
+    for (const m of session.lastMatches.slice(0, 4)) {
+      choices.push({ text: `🎤 ${m.job.title} (${m.job.company})`, callback_data: `prep:${m.job_id}` });
+    }
+    const latest = getLatestApplyPack();
+    if (choices.length === 0 && latest?.jobId) {
+      choices.push({ text: `🎤 ${latest.jobTitle} (${latest.company})`, callback_data: `prep:${latest.jobId}` });
+    }
+    if (choices.length === 0) {
+      await sendText(chatId, 'No saved jobs yet. Send /hunt & /matches, or paste any job URL first.');
+    } else {
+      await sendText(chatId, 'Pick a role to start Interview Prep Coach (supports text & voice notes):', {
+        inline_keyboard: choices.map((c) => [c]),
+      });
+    }
+  } else if (cmd === '/alerts') {
+    const args = text.split(/\s+/).slice(1);
+    const sub = (args[0] ?? '').toLowerCase();
+    const prefs = session.alertPreferences ?? createDefaultAlertPreferences();
+    if (sub === 'on' || sub === 'off') {
+      updateTelegramSession(chatId, {
+        alertPreferences: { ...prefs, enabled: sub === 'on' },
+      });
+      await sendText(chatId, formatAlertStatus(chatId));
+    } else if (sub === 'boards' && args.length >= 3) {
+      const boardType = args[1]?.toLowerCase();
+      const slugs = args.slice(2).join(',').trim();
+      if (boardType === 'greenhouse' || boardType === 'lever' || boardType === 'ashby') {
+        const patchKey =
+          boardType === 'greenhouse'
+            ? 'greenhouseSlugs'
+            : boardType === 'lever'
+              ? 'leverSlugs'
+              : 'ashbySlugs';
+        updateTelegramSession(chatId, {
+          alertPreferences: { ...prefs, [patchKey]: slugs },
+        });
+        await sendText(chatId, `Updated ${boardType} alert boards.\n\n${formatAlertStatus(chatId)}`);
+      } else {
+        await sendText(chatId, 'Use: /alerts boards greenhouse|lever|ashby <slug1,slug2>');
+      }
+    } else if (sub === 'query') {
+      const q = args.slice(1).join(' ').trim();
+      updateTelegramSession(chatId, {
+        alertPreferences: { ...prefs, query: q },
+      });
+      await sendText(chatId, `Updated alert keyword filter.\n\n${formatAlertStatus(chatId)}`);
+    } else if (sub === 'test') {
+      const now = Date.now();
+      const lastHunt = lastTelegramHuntByChat.get(chatId) ?? 0;
+      const remainingSec = Math.ceil((lastHunt + TELEGRAM_HUNT_COOLDOWN_MS - now) / 1000);
+      if (remainingSec > 0) {
+        await sendText(chatId, `Cooldown active — wait ${remainingSec}s before running another live alert check.`);
+        return;
+      }
+      lastTelegramHuntByChat.set(chatId, now);
+      await sendText(chatId, 'Checking Greenhouse, Lever, Ashby & remote boards for new matching roles...');
+      const res = await runInstantJobAlerts({ onlyChatId: chatId });
+      if (res.alertsSent === 0) {
+        await sendText(chatId, 'No brand-new unseen matching roles found right now. Your preferences are saved for the next scheduled check.');
+      }
+    } else {
+      await sendText(chatId, formatAlertStatus(chatId), {
+        inline_keyboard: [
+          [
+            { text: prefs.enabled ? 'Pause Alerts' : 'Enable Alerts', callback_data: prefs.enabled ? 'alerts:off' : 'alerts:on' },
+          ],
+        ],
+      });
+    }
   } else if (cmd === '/autofill' || cmd === '/pack') {
     const latest = getLatestApplyPack();
     if (!latest) {
@@ -446,7 +811,8 @@ export async function processTelegramUpdate(update: TelegramUpdate): Promise<voi
         latest.company,
         latest.jobUrl,
         latest.pack,
-        latest.id
+        latest.id,
+        latest.jobId
       );
     }
   } else if (cmd === '/apply') {
@@ -580,8 +946,9 @@ export async function processTelegramUpdate(update: TelegramUpdate): Promise<voi
             inline_keyboard: [
               [
                 { text: '👍 Prepare / Apply', callback_data: `apply:${m.job_id}` },
-                { text: '👎 Not for me', callback_data: `reject:${m.job_id}` },
+                { text: '🎤 Prep', callback_data: `prep:${m.job_id}` },
               ],
+              [{ text: '👎 Not for me', callback_data: `reject:${m.job_id}` }],
             ],
           });
         }
@@ -615,11 +982,84 @@ export async function processTelegramUpdate(update: TelegramUpdate): Promise<voi
         'Please upload a .pdf or .txt CV file, or paste your CV directly as a message.'
       );
     }
+  } else if (message.voice || message.audio) {
+    const media = message.voice ?? message.audio!;
+    const active = session.activeInterview;
+    if (!active) {
+      await sendText(
+        chatId,
+        'Send /prep to start a mock interview first, then reply with voice notes or text!'
+      );
+      return;
+    }
+    const job = resolveJobForChat(chatId, active.jobId);
+    if (!job || !session.cvText.trim()) {
+      updateTelegramSession(chatId, { activeInterview: null });
+      await sendText(
+        chatId,
+        'I lost your CV or job context after a restart. Upload your CV and send /prep to start fresh.'
+      );
+      return;
+    }
+    await sendText(chatId, 'Listening to your voice answer & preparing coaching feedback...');
+    const downloaded = await downloadTelegramFileBase64(media.file_id);
+    const mimeType = media.mime_type || (message.voice ? 'audio/ogg' : 'audio/mpeg');
+    const feedback = await evaluateInterviewAnswer({
+      cvText: session.cvText,
+      job,
+      mode: active.mode,
+      question: active.currentQuestion,
+      audioBase64: downloaded.base64,
+      audioMimeType: mimeType,
+      questionNumber: active.questionNumber,
+      totalQuestions: active.totalQuestions,
+      previousQuestions: active.previousQuestions,
+    });
+    updateTelegramSession(chatId, {
+      activeInterview: feedback.completed
+        ? null
+        : {
+            ...active,
+            currentQuestion: feedback.next_question || active.currentQuestion,
+            questionNumber: active.questionNumber + 1,
+            previousQuestions: [...active.previousQuestions, feedback.next_question].filter(Boolean),
+          },
+    });
+    await sendInterviewFeedbackToTelegram(chatId, job.title, job.company, feedback);
+  } else if (session.activeInterview && text.length > 0) {
+    const active = session.activeInterview;
+    const job = resolveJobForChat(chatId, active.jobId);
+    if (!job || !session.cvText.trim()) {
+      updateTelegramSession(chatId, { activeInterview: null });
+      await sendText(chatId, 'Session expired after a server restart. Upload your CV and send /prep again.');
+      return;
+    }
+    await sendText(chatId, 'Reviewing your answer...');
+    const feedback = await evaluateInterviewAnswer({
+      cvText: session.cvText,
+      job,
+      mode: active.mode,
+      question: active.currentQuestion,
+      answerText: text,
+      questionNumber: active.questionNumber,
+      totalQuestions: active.totalQuestions,
+      previousQuestions: active.previousQuestions,
+    });
+    updateTelegramSession(chatId, {
+      activeInterview: feedback.completed
+        ? null
+        : {
+            ...active,
+            currentQuestion: feedback.next_question || active.currentQuestion,
+            questionNumber: active.questionNumber + 1,
+            previousQuestions: [...active.previousQuestions, feedback.next_question].filter(Boolean),
+          },
+    });
+    await sendInterviewFeedbackToTelegram(chatId, job.title, job.company, feedback);
   } else if (session.pendingApplyJobId && text.length > 0) {
     const pendingId = session.pendingApplyJobId;
     const question = session.pendingGapQuestion ?? undefined;
-    const job =
-      session.lastMatches.find((m) => m.job_id === pendingId)?.job ?? getJobById(pendingId);
+    const job = resolveJobForChat(chatId, pendingId);
 
     if (!job) {
       updateTelegramSession(chatId, { pendingApplyJobId: null, pendingGapQuestion: null });
@@ -635,7 +1075,7 @@ export async function processTelegramUpdate(update: TelegramUpdate): Promise<voi
     } else {
       await sendText(
         chatId,
-        `Drafting your Cover Note, Auto-Fill Kit, and tailored PDF CV for ${job.title} at ${job.company}...`
+        `Drafting your Cover Letter PDF, Auto-Fill Kit, and tailored ATS CV PDF for ${job.title} at ${job.company}...`
       );
       const pack = await runApplyPack({
         cvText: session.cvText,
@@ -656,8 +1096,53 @@ export async function processTelegramUpdate(update: TelegramUpdate): Promise<voi
         pack,
         createdAt: new Date().toISOString(),
       });
-      await sendApplyPackToTelegram(chatId, job.title, job.company, job.url, pack, saved.id);
+      await sendApplyPackToTelegram(chatId, job.title, job.company, job.url, pack, saved.id, job.id);
     }
+  } else if (text.length > 0 && text.length < 400 && extractFirstHttpUrl(text)) {
+    const jobUrl = extractFirstHttpUrl(text)!;
+    await sendText(chatId, 'Fetching & screening that job link with Scam Shield...');
+    const manual = await runManualJob({ url: jobUrl });
+    const job = manual.job;
+    if (!job.is_safe) {
+      await sendText(
+        chatId,
+        `⚠️ Scam Shield Flagged This Posting\n\n${job.title} · ${job.company}\nReason: ${job.scam_reason || 'Suspicious recruiting signals detected.'}\n\nI did not generate a cover letter for safety.`
+      );
+      return;
+    }
+    if (!session.cvText.trim()) {
+      updateTelegramSession(chatId, {
+        pendingApplyJobId: job.id,
+        pendingGapQuestion: `What is one project or result that best proves you can deliver as ${job.title} at ${job.company}?`,
+      });
+      await sendText(
+        chatId,
+        `Verified safe: ${job.title} at ${job.company}!\n\nUpload your .pdf / .txt CV (or paste it here) and I'll generate your tailored Cover Letter PDF, Gap Answers, and ATS CV.`
+      );
+      return;
+    }
+    await sendText(
+      chatId,
+      `Verified safe: ${job.title} at ${job.company}.\nDrafting your On-the-Go Cover Letter PDF, gap answers, and tailored ATS CV...`
+    );
+    const pack = await runApplyPack({
+      cvText: session.cvText,
+      job,
+      gapQuestion: `How does your experience align with ${job.title} at ${job.company}?`,
+      gapAnswer: '',
+    });
+    const saved = recordApplyPack({
+      jobId: job.id,
+      chatId,
+      source: 'telegram',
+      status: 'ready',
+      jobTitle: job.title,
+      company: job.company,
+      jobUrl: job.url,
+      pack,
+      createdAt: new Date().toISOString(),
+    });
+    await sendApplyPackToTelegram(chatId, job.title, job.company, job.url, pack, saved.id, job.id);
   } else if (text.length >= 120) {
     updateTelegramSession(chatId, { cvText: text });
     await sendText(
@@ -668,7 +1153,7 @@ export async function processTelegramUpdate(update: TelegramUpdate): Promise<voi
   } else if (text.length > 0) {
     await sendText(
       chatId,
-      'Send /start to begin, /hunt to refresh verified jobs, /matches to view top roles, /autofill for your latest kit, /packjson for Chrome extension JSON, /extension for the .zip, or upload/paste your CV.',
+      'Paste any job link for an instant Cover Letter PDF, or send /hunt, /matches, /prep (voice & text interview coach), /alerts on, /autofill, /packjson, or /extension.',
       workModeKeyboard()
     );
   }

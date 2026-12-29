@@ -1,12 +1,25 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
+  AlertPreferences,
   HuntSummary,
+  InterviewMode,
   JobRecord,
   JobScreening,
   MatchItem,
   WorkModePreference,
 } from '../shared/types.ts';
+
+export interface ActiveInterviewSession {
+  jobId: string;
+  jobTitle: string;
+  company: string;
+  mode: InterviewMode;
+  currentQuestion: string;
+  questionNumber: number;
+  totalQuestions: number;
+  previousQuestions: string[];
+}
 
 export interface TelegramSession {
   chatId: string;
@@ -17,6 +30,8 @@ export interface TelegramSession {
   lastMatches: MatchItem[];
   pendingApplyJobId: string | null;
   pendingGapQuestion: string | null;
+  activeInterview?: ActiveInterviewSession | null;
+  alertPreferences?: AlertPreferences;
   updatedAt: string;
 }
 
@@ -161,10 +176,28 @@ export function setLastHuntSummary(summary: HuntSummary): void {
   persistStore(store);
 }
 
+export function createDefaultAlertPreferences(): AlertPreferences {
+  return {
+    enabled: false,
+    greenhouseSlugs: 'monzo',
+    leverSlugs: 'unlimit',
+    ashbySlugs: 'linear',
+    query: '',
+    regionFocus: 'africa_friendly_remote',
+    seenJobIds: [],
+    lastAlertAt: null,
+  };
+}
+
 export function getTelegramSession(chatId: string): TelegramSession {
   const store = loadStore();
   const existing = store.telegramSessions[chatId];
-  if (existing) return existing;
+  if (existing) {
+    if (!existing.alertPreferences) {
+      existing.alertPreferences = createDefaultAlertPreferences();
+    }
+    return existing;
+  }
   const fresh: TelegramSession = {
     chatId,
     cvText: '',
@@ -174,11 +207,20 @@ export function getTelegramSession(chatId: string): TelegramSession {
     lastMatches: [],
     pendingApplyJobId: null,
     pendingGapQuestion: null,
+    activeInterview: null,
+    alertPreferences: createDefaultAlertPreferences(),
     updatedAt: new Date().toISOString(),
   };
   store.telegramSessions[chatId] = fresh;
   persistStore(store);
   return fresh;
+}
+
+export function getAlertSubscribedSessions(): TelegramSession[] {
+  const store = loadStore();
+  return Object.values(store.telegramSessions).filter(
+    (s) => Boolean(s.alertPreferences?.enabled)
+  );
 }
 
 export function updateTelegramSession(

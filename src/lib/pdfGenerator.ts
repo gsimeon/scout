@@ -184,3 +184,121 @@ export function downloadTailoredCvPdf(cv: TailoredCV, targetCompany: string): vo
   const fileName = `${sanitizeFileName(cv.fullName)}_${sanitizeFileName(targetCompany)}_ATS_CV.pdf`;
   doc.save(fileName);
 }
+
+export function downloadCoverLetterPdf(params: {
+  fullName: string;
+  contactLine: string;
+  jobTitle: string;
+  company: string;
+  coverNote: string;
+  whyThisRole?: string;
+  smartAnswers?: Array<{ question: string; answer: string }>;
+}): void {
+  const doc = new jsPDF({
+    orientation: 'portrait',
+    unit: 'pt',
+    format: 'a4',
+  });
+
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const marginX = 52;
+  const marginTop = 52;
+  const marginBottom = 48;
+  const contentWidth = pageWidth - marginX * 2;
+  let y = marginTop;
+
+  const ensureSpace = (needed: number) => {
+    if (y + needed > pageHeight - marginBottom) {
+      doc.addPage();
+      y = marginTop;
+    }
+  };
+
+  const drawParagraph = (
+    text: string,
+    fontSize: number,
+    style: 'normal' | 'bold' | 'italic',
+    color: [number, number, number],
+    lineHeight: number
+  ) => {
+    if (!text?.trim()) return;
+    doc.setFont('helvetica', style);
+    doc.setFontSize(fontSize);
+    doc.setTextColor(color[0], color[1], color[2]);
+    const lines = doc.splitTextToSize(text.trim(), contentWidth) as string[];
+    for (const line of lines) {
+      ensureSpace(lineHeight);
+      doc.text(line, marginX, y);
+      y += lineHeight;
+    }
+  };
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(19);
+  doc.setTextColor(15, 23, 42);
+  doc.text(params.fullName || 'Candidate', marginX, y);
+  y += 16;
+
+  if (params.contactLine) {
+    drawParagraph(params.contactLine, 9.25, 'normal', [71, 85, 105], 13);
+  }
+
+  y += 6;
+  doc.setDrawColor(16, 185, 129);
+  doc.setLineWidth(1.2);
+  doc.line(marginX, y, pageWidth - marginX, y);
+  y += 22;
+
+  const dateLabel = new Date().toLocaleDateString('en-US', {
+    year: 'numeric',
+    month: 'long',
+    day: 'numeric',
+  });
+  drawParagraph(dateLabel, 9.5, 'normal', [100, 116, 139], 14);
+  y += 6;
+  drawParagraph(`Hiring Team — ${params.company}`, 10.5, 'bold', [15, 23, 42], 14);
+  drawParagraph(`Re: Application for ${params.jobTitle}`, 10, 'italic', [5, 150, 105], 14);
+  y += 14;
+
+  drawParagraph('Dear Hiring Team,', 10.25, 'normal', [30, 41, 59], 15);
+  y += 8;
+  drawParagraph(params.coverNote, 10.25, 'normal', [30, 41, 59], 15.5);
+
+  if (params.whyThisRole?.trim() && params.whyThisRole.trim() !== params.coverNote.trim()) {
+    y += 10;
+    drawParagraph(params.whyThisRole, 10.25, 'normal', [30, 41, 59], 15.5);
+  }
+
+  y += 14;
+  drawParagraph('Sincerely,', 10.25, 'normal', [30, 41, 59], 15);
+  y += 6;
+  drawParagraph(params.fullName || 'Candidate', 10.5, 'bold', [15, 23, 42], 15);
+
+  const validQa = (params.smartAnswers ?? []).filter((qa) => qa.question && qa.answer);
+  if (validQa.length > 0) {
+    ensureSpace(64);
+    y += 20;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9.5);
+    doc.setTextColor(15, 23, 42);
+    doc.text('ROLE-SPECIFIC HIGHLIGHTS & APPLICATION ANSWERS', marginX, y);
+    y += 4;
+    doc.setDrawColor(203, 213, 225);
+    doc.setLineWidth(0.75);
+    doc.line(marginX, y, pageWidth - marginX, y);
+    y += 14;
+
+    for (const qa of validQa) {
+      ensureSpace(38);
+      drawParagraph(qa.question, 9.75, 'bold', [15, 23, 42], 13.5);
+      y += 2;
+      drawParagraph(qa.answer, 9.5, 'normal', [51, 65, 85], 13.5);
+      y += 10;
+    }
+  }
+
+  const fileName = `${sanitizeFileName(params.fullName)}_${sanitizeFileName(params.company)}_Cover_Letter.pdf`;
+  doc.save(fileName);
+}
+

@@ -3,6 +3,9 @@ import type {
   ApplyPackResponse,
   EligibilityScope,
   HuntResponse,
+  InterviewFeedback,
+  InterviewMode,
+  InterviewStartResponse,
   JobCategory,
   JobRecord,
   JobScreening,
@@ -796,3 +799,164 @@ export async function runWebSearch(params: {
           : undefined,
   };
 }
+
+const INTERVIEW_QUESTION_SCHEMA = {
+  type: 'object',
+  properties: {
+    question: {
+      type: 'string',
+      description: 'One realistic, concise interview question tailored to the job description and candidate CV.',
+    },
+  },
+  required: ['question'],
+};
+
+const INTERVIEW_FEEDBACK_SCHEMA = {
+  type: 'object',
+  properties: {
+    transcript: {
+      type: 'string',
+      description: 'Plain-text transcript of the candidate audio answer (empty string if answer was text).',
+    },
+    score: {
+      type: 'integer',
+      description: 'Honest coaching score from 1 to 10.',
+    },
+    strengths: {
+      type: 'array',
+      items: { type: 'string' },
+      description: '1 to 2 crisp bullet points highlighting what worked well.',
+    },
+    improvements: {
+      type: 'array',
+      items: { type: 'string' },
+      description: '1 to 2 specific, actionable things to sharpen next time.',
+    },
+    sample_answer: {
+      type: 'string',
+      description: 'A tighter 3-4 sentence sample answer grounded strictly in facts from the candidate CV.',
+    },
+    next_question: {
+      type: 'string',
+      description: 'One realistic follow-up or next question (empty string if final question completed).',
+    },
+  },
+  required: ['transcript', 'score', 'strengths', 'improvements', 'sample_answer', 'next_question'],
+};
+
+export async function startInterviewSession(params: {
+  cvText: string;
+  job: Pick<JobRecord, 'title' | 'company' | 'location' | 'clean_summary' | 'description'>;
+  mode: InterviewMode;
+  totalQuestions?: number;
+}): Promise<InterviewStartResponse> {
+  const totalQuestions = params.totalQuestions ?? 4;
+  const modeDesc =
+    params.mode === 'technical'
+      ? 'practical technical, architecture, debugging, or role-specific craft depth'
+      : 'behavioral, STAR-method ownership, collaboration, conflict, and measurable impact';
+
+  const result = await generateStructuredJson<{ question: string }>({
+    systemInstruction:
+      `You are Scout Interview Prep Coach conducting a realistic ${params.mode} mock interview. ` +
+      `Ask exactly ONE crisp, conversational opening question focused on ${modeDesc}. ` +
+      'Tailor it directly to the target job description and candidate CV without jargon dumps or multi-part walls of text.',
+    input:
+      `Target Role: ${params.job.title} at ${params.job.company}\n` +
+      `Summary: ${params.job.clean_summary}\n` +
+      `Description:\n${params.job.description.slice(0, 1800)}\n\n` +
+      `Candidate CV:\n${params.cvText.slice(0, 6000)}`,
+    schema: INTERVIEW_QUESTION_SCHEMA,
+    thinkingLevel: 'minimal',
+  });
+
+  return {
+    jobTitle: params.job.title,
+    company: params.job.company,
+    mode: params.mode,
+    question:
+      result.question?.trim() ||
+      (params.mode === 'technical'
+        ? `Walk me through a challenging system or technical problem you solved recently that relates to ${params.job.title}.`
+        : `Tell me about a time you owned a high-stakes outcome end-to-end that prepares you for ${params.job.title} at ${params.job.company}.`),
+    questionNumber: 1,
+    totalQuestions,
+  };
+}
+
+export async function evaluateInterviewAnswer(params: {
+  cvText: string;
+  job: Pick<JobRecord, 'title' | 'company' | 'location' | 'clean_summary' | 'description'>;
+  mode: InterviewMode;
+  question: string;
+  answerText?: string;
+  audioBase64?: string;
+  audioMimeType?: string;
+  questionNumber: number;
+  totalQuestions: number;
+  previousQuestions: string[];
+}): Promise<InterviewFeedback> {
+  const isFinal = params.questionNumber >= params.totalQuestions;
+  const hasAudio = Boolean(params.audioBase64 && params.audioBase64.length > 100);
+  const safeMime = (params.audioMimeType || 'audio/ogg').split(';')[0].trim() || 'audio/ogg';
+
+  const contextText =
+    `Interview Mode: ${params.mode}\n` +
+    `Question ${params.questionNumber} of ${params.totalQuestions}: ${params.question}\n` +
+    `Already Asked (do not repeat): ${params.previousQuestions.join(' | ') || 'None'}\n\n` +
+    `Target Role: ${params.job.title} at ${params.job.company}\n` +
+    `Description:\n${params.job.description.slice(0, 1400)}\n\n` +
+    `Candidate CV (ground sample_answer strictly in facts here):\n${params.cvText.slice(0, 5000)}\n\n` +
+    (hasAudio
+      ? 'The candidate replied via the attached voice note audio. First transcribe accurately into transcript, then coach the spoken answer.'
+      : `Candidate Answer:\n${(params.answerText ?? '').slice(0, 4000)}`);
+
+  const input = hasAudio
+    ? [
+        { type: 'audio' as const, mime_type: safeMime, data: params.audioBase64! },
+        { type: 'text' as const, text: contextText },
+      ]
+    : contextText;
+
+  const result = await generateStructuredJson<{
+    transcript: string;
+    score: number;
+    strengths: string[];
+    improvements: string[];
+    sample_answer: string;
+    next_question: string;
+  }>({
+    model: hasAudio ? 'gemini-helium' : undefined,
+    systemInstruction:
+      'You are Scout Interview Prep Coach — warm, direct, and honest like a senior hiring manager. ' +
+      'Evaluate the candidate answer against the exact role and question. Score realistically from 1 to 10. ' +
+      'Give 1-2 crisp strengths and 1-2 concrete improvements (e.g., missing metric, unclear ownership, shallow trade-off). ' +
+      'Write sample_answer as a tighter 3-4 sentence response grounded strictly in real facts from the candidate CV — never invent employers, metrics, or skills. ' +
+      (isFinal
+        ? 'This is the FINAL question: return empty string "" for next_question.'
+        : 'Also return one fresh, non-repeating next_question tailored to the role and mode.'),
+    input,
+    schema: INTERVIEW_FEEDBACK_SCHEMA,
+    thinkingLevel: hasAudio ? 'low' : 'minimal',
+  });
+
+  const clampedScore = Math.max(1, Math.min(10, Math.round(Number(result.score) || 6)));
+  return {
+    transcript: hasAudio ? (result.transcript?.trim() || undefined) : undefined,
+    score: clampedScore,
+    strengths:
+      Array.isArray(result.strengths) && result.strengths.length > 0
+        ? result.strengths.slice(0, 3).map((s) => String(s).trim()).filter(Boolean)
+        : ['Clear attempt aligned with the question prompt.'],
+    improvements:
+      Array.isArray(result.improvements) && result.improvements.length > 0
+        ? result.improvements.slice(0, 3).map((s) => String(s).trim()).filter(Boolean)
+        : ['Add one concrete metric or specific outcome to make the answer more memorable.'],
+    sample_answer: result.sample_answer?.trim() || '',
+    next_question: isFinal ? '' : (result.next_question?.trim() || ''),
+    question_number: params.questionNumber,
+    total_questions: params.totalQuestions,
+    completed: isFinal,
+  };
+}
+

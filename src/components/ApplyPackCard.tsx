@@ -6,11 +6,13 @@ import {
   Copy,
   Download,
   ExternalLink,
+  FileText,
+  Mic,
   Terminal,
 } from 'lucide-react';
 import type { ApplyPackResponse } from '../../shared/types.ts';
 import { buildAutofillScript, getDirectApplyUrl } from '../lib/autofill.ts';
-import { downloadTailoredCvPdf } from '../lib/pdfGenerator.ts';
+import { downloadCoverLetterPdf, downloadTailoredCvPdf } from '../lib/pdfGenerator.ts';
 
 interface ApplyPackCardProps {
   id: string;
@@ -19,6 +21,7 @@ interface ApplyPackCardProps {
   jobUrl: string;
   time: string;
   pack: ApplyPackResponse;
+  onPracticeInterview?: () => void;
 }
 
 export function ApplyPackCard({
@@ -28,6 +31,7 @@ export function ApplyPackCard({
   jobUrl,
   time,
   pack,
+  onPracticeInterview,
 }: ApplyPackCardProps) {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [showAutofill, setShowAutofill] = useState(true);
@@ -93,7 +97,7 @@ export function ApplyPackCard({
       </div>
 
       <div className="space-y-3 p-3.5">
-        {/* Primary Actions: Download PDF + Open Live Form */}
+        {/* Primary Actions: Download CV PDF + Cover Letter PDF + Open Live Form + Practice Interview */}
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           <button
             type="button"
@@ -101,7 +105,27 @@ export function ApplyPackCard({
             className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-500 whitespace-nowrap"
           >
             <Download className="h-3.5 w-3.5 shrink-0" />
-            Download ATS CV (PDF)
+            ATS CV (PDF)
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              downloadCoverLetterPdf({
+                fullName:
+                  [fields?.firstName, fields?.lastName].filter(Boolean).join(' ') ||
+                  pack.tailored_cv.fullName,
+                contactLine: pack.tailored_cv.contactLine,
+                jobTitle,
+                company,
+                coverNote: pack.cover_note,
+                whyThisRole: fields?.whyThisRole,
+                smartAnswers: fields?.smartAnswers,
+              })
+            }
+            className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-emerald-500/45 bg-emerald-500/15 px-3 py-2 text-xs font-semibold text-emerald-200 transition-colors hover:bg-emerald-500/25 whitespace-nowrap"
+          >
+            <FileText className="h-3.5 w-3.5 shrink-0" />
+            Cover Letter (PDF)
           </button>
           {directUrl && (
             <a
@@ -113,6 +137,16 @@ export function ApplyPackCard({
               Open Application Form
               <ExternalLink className="h-3.5 w-3.5 shrink-0" />
             </a>
+          )}
+          {onPracticeInterview && (
+            <button
+              type="button"
+              onClick={onPracticeInterview}
+              className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-violet-500/40 bg-violet-500/15 px-3 py-2 text-xs font-semibold text-violet-200 transition-colors hover:bg-violet-500/25 whitespace-nowrap"
+            >
+              <Mic className="h-3.5 w-3.5 shrink-0" />
+              Practice Interview
+            </button>
           )}
         </div>
 

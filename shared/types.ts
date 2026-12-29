@@ -187,3 +187,38 @@ export interface RejectionFeedback {
   reason: string;
   createdAt: string;
 }
+
+export type InterviewMode = 'technical' | 'behavioral';
+
+export interface InterviewStartResponse {
+  jobTitle: string;
+  company: string;
+  mode: InterviewMode;
+  question: string;
+  questionNumber: number;
+  totalQuestions: number;
+}
+
+export interface InterviewFeedback {
+  transcript?: string;
+  score: number;
+  strengths: string[];
+  improvements: string[];
+  sample_answer: string;
+  next_question: string;
+  question_number: number;
+  total_questions: number;
+  completed: boolean;
+}
+
+export interface AlertPreferences {
+  enabled: boolean;
+  greenhouseSlugs: string;
+  leverSlugs: string;
+  ashbySlugs: string;
+  query: string;
+  regionFocus: RegionFocus;
+  seenJobIds: string[];
+  lastAlertAt: string | null;
+}
+

@@ -82,3 +82,43 @@ export const markAppliedSchema = z.object({
   packId: z.string().trim().min(1).max(120).optional(),
 });
 
+export const interviewModeSchema = z.enum(['technical', 'behavioral']);
+
+export const interviewStartSchema = z.object({
+  cvText: z.string().min(40, 'Please provide your CV text first.').max(30000),
+  job: z.object({
+    title: z.string().min(1).max(220),
+    company: z.string().min(1).max(160),
+    location: z.string().max(200).default(''),
+    clean_summary: z.string().max(1200).default(''),
+    description: z.string().max(6000).default(''),
+  }),
+  mode: interviewModeSchema.default('behavioral'),
+  totalQuestions: z.number().int().min(1).max(6).optional().default(4),
+});
+
+export const interviewAnswerSchema = z
+  .object({
+    cvText: z.string().min(40).max(30000),
+    job: z.object({
+      title: z.string().min(1).max(220),
+      company: z.string().min(1).max(160),
+      location: z.string().max(200).default(''),
+      clean_summary: z.string().max(1200).default(''),
+      description: z.string().max(6000).default(''),
+    }),
+    mode: interviewModeSchema.default('behavioral'),
+    question: z.string().min(5).max(1200),
+    answerText: z.string().max(6000).optional(),
+    audioBase64: z.string().max(12_000_000).optional(),
+    audioMimeType: z.string().max(80).optional(),
+    questionNumber: z.number().int().min(1).max(6).default(1),
+    totalQuestions: z.number().int().min(1).max(6).default(4),
+    previousQuestions: z.array(z.string().max(600)).max(10).default([]),
+  })
+  .refine(
+    (data) => Boolean((data.answerText && data.answerText.trim().length >= 5) || (data.audioBase64 && data.audioBase64.length > 100)),
+    { message: 'Provide a text answer or a voice recording.' }
+  );
+
+

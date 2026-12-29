@@ -3,17 +3,23 @@ import {
   ExternalLink,
   FileText,
   Loader2,
+  Mic,
   Paperclip,
   RotateCcw,
   Send,
   Sparkles,
+  Square,
   ThumbsDown,
   ThumbsUp,
   X,
 } from 'lucide-react';
 import type {
   ApplyPackResponse,
+  InterviewFeedback,
+  InterviewMode,
+  InterviewStartResponse,
   JobRecord,
+  ManualJobResponse,
   MatchItem,
   MatchResponse,
   RejectionFeedback,
@@ -39,6 +45,7 @@ type ChatMessage =
       showOnboardingActions?: boolean;
       showModeKeyboard?: boolean;
       showMatchTrigger?: boolean;
+      prepJobChoice?: Pick<JobRecord, 'title' | 'company' | 'location' | 'clean_summary' | 'description' | 'url'>;
     }
   | {
       id: string;
@@ -57,6 +64,7 @@ type ChatMessage =
       jobTitle: string;
       company: string;
       jobUrl: string;
+      jobRecord: Pick<JobRecord, 'title' | 'company' | 'location' | 'clean_summary' | 'description' | 'url'>;
       pack: ApplyPackResponse;
     };
 
@@ -115,13 +123,24 @@ export function TelegramSimulator({
     match: MatchItem;
     question: string;
   } | null>(null);
+  const [activeInterview, setActiveInterview] = useState<{
+    job: Pick<JobRecord, 'title' | 'company' | 'location' | 'clean_summary' | 'description' | 'url'>;
+    mode: InterviewMode;
+    currentQuestion: string;
+    questionNumber: number;
+    totalQuestions: number;
+    previousQuestions: string[];
+  } | null>(null);
+  const [isRecording, setIsRecording] = useState(false);
 
   const [inputText, setInputText] = useState('');
-  const [busyState, setBusyState] = useState<'idle' | 'parsing' | 'matching' | 'drafting'>('idle');
+  const [busyState, setBusyState] = useState<'idle' | 'parsing' | 'matching' | 'drafting' | 'interview' | 'fetching'>('idle');
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const scrollEndRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLInputElement>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
 
   useEffect(() => {
     scrollEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
@@ -192,6 +211,8 @@ export function TelegramSimulator({
     setRejectingJobId(null);
     setRejectedJobMap({});
     setPendingApply(null);
+    setActiveInterview(null);
+    setIsRecording(false);
     setInputText('');
     setBusyState('idle');
   };
@@ -495,6 +516,14 @@ export function TelegramSimulator({
         jobTitle: match.job.title,
         company: match.job.company,
         jobUrl: match.job.url,
+        jobRecord: {
+          title: match.job.title,
+          company: match.job.company,
+          location: match.job.location,
+          clean_summary: match.job.clean_summary,
+          description: match.job.description,
+          url: match.job.url,
+        },
         pack: data,
       });
     } catch (err) {
@@ -517,6 +546,305 @@ export function TelegramSimulator({
     }
   };
 
+  const promptInterviewMode = (
+    job: Pick<JobRecord, 'title' | 'company' | 'location' | 'clean_summary' | 'description' | 'url'>
+  ) => {
+    if (!cvText.trim()) {
+      appendMessage({
+        id: makeId(),
+        sender: 'bot',
+        kind: 'text',
+        text: 'Upload your CV (or load the sample profile) first so I can tailor your mock interview.',
+        time: nowTime(),
+        showOnboardingActions: true,
+      });
+      return;
+    }
+    setPendingApply(null);
+    appendMessage({
+      id: makeId(),
+      sender: 'bot',
+      kind: 'text',
+      text: `Interview Prep Coach — pick a mode for ${job.title} at ${job.company}:`,
+      time: nowTime(),
+      prepJobChoice: job,
+    });
+  };
+
+  const handleStartInterview = async (
+    job: Pick<JobRecord, 'title' | 'company' | 'location' | 'clean_summary' | 'description' | 'url'>,
+    mode: InterviewMode
+  ) => {
+    if (!cvText.trim() || busyState !== 'idle') return;
+    setBusyState('interview');
+    appendMessage({
+      id: makeId(),
+      sender: 'user',
+      kind: 'text',
+      text: `Start ${mode} interview: ${job.title} at ${job.company}`,
+      time: nowTime(),
+    });
+    try {
+      const res = await fetch('/api/interview/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          cvText,
+          job: {
+            title: job.title,
+            company: job.company,
+            location: job.location,
+            clean_summary: job.clean_summary,
+            description: job.description,
+          },
+          mode,
+          totalQuestions: 4,
+        }),
+      });
+      const data = (await res.json()) as InterviewStartResponse & { error?: string };
+      if (!res.ok || !data.question) throw new Error(data.error || 'Unable to start interview.');
+      setActiveInterview({
+        job,
+        mode,
+        currentQuestion: data.question,
+        questionNumber: data.questionNumber,
+        totalQuestions: data.totalQuestions,
+        previousQuestions: [data.question],
+      });
+      appendMessage({
+        id: makeId(),
+        sender: 'bot',
+        kind: 'text',
+        text: `Q${data.questionNumber}/${data.totalQuestions} (${mode}):\n\n${data.question}\n\nType your reply OR click the mic button to record a voice-note answer.`,
+        time: nowTime(),
+      });
+      window.setTimeout(() => composerRef.current?.focus(), 60);
+    } catch (err) {
+      appendMessage({
+        id: makeId(),
+        sender: 'bot',
+        kind: 'text',
+        text: err instanceof Error ? err.message : 'Unable to start interview coach.',
+        time: nowTime(),
+      });
+    } finally {
+      setBusyState('idle');
+    }
+  };
+
+  const submitInterviewAnswer = async (opts: {
+    answerText?: string;
+    audioBase64?: string;
+    audioMimeType?: string;
+  }) => {
+    if (!activeInterview) return;
+    setBusyState('interview');
+    try {
+      const res = await fetch('/api/interview/answer', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          cvText,
+          job: {
+            title: activeInterview.job.title,
+            company: activeInterview.job.company,
+            location: activeInterview.job.location,
+            clean_summary: activeInterview.job.clean_summary,
+            description: activeInterview.job.description,
+          },
+          mode: activeInterview.mode,
+          question: activeInterview.currentQuestion,
+          answerText: opts.answerText,
+          audioBase64: opts.audioBase64,
+          audioMimeType: opts.audioMimeType,
+          questionNumber: activeInterview.questionNumber,
+          totalQuestions: activeInterview.totalQuestions,
+          previousQuestions: activeInterview.previousQuestions,
+        }),
+      });
+      const fb = (await res.json()) as InterviewFeedback & { error?: string };
+      if (!res.ok || typeof fb.score !== 'number') {
+        throw new Error(fb.error || 'Unable to evaluate answer.');
+      }
+      const feedbackText = [
+        fb.transcript ? `Heard: "${fb.transcript}"\n` : '',
+        `Score: ${fb.score}/10 (Q${fb.question_number}/${fb.total_questions})`,
+        `\nStrengths:\n${fb.strengths.map((s) => `• ${s}`).join('\n')}`,
+        `\nSharpen Next Time:\n${fb.improvements.map((s) => `• ${s}`).join('\n')}`,
+        fb.sample_answer ? `\nStronger CV-grounded Answer:\n${fb.sample_answer}` : '',
+        fb.completed
+          ? `\nMock interview complete for ${activeInterview.job.title} at ${activeInterview.job.company}!`
+          : `\nNext Question (${fb.question_number + 1}/${fb.total_questions}):\n${fb.next_question}`,
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      appendMessage({
+        id: makeId(),
+        sender: 'bot',
+        kind: 'text',
+        text: feedbackText,
+        time: nowTime(),
+      });
+
+      if (fb.completed || !fb.next_question) {
+        setActiveInterview(null);
+      } else {
+        setActiveInterview({
+          ...activeInterview,
+          currentQuestion: fb.next_question,
+          questionNumber: activeInterview.questionNumber + 1,
+          previousQuestions: [...activeInterview.previousQuestions, fb.next_question],
+        });
+      }
+    } catch (err) {
+      appendMessage({
+        id: makeId(),
+        sender: 'bot',
+        kind: 'text',
+        text: err instanceof Error ? err.message : 'Unable to evaluate interview answer.',
+        time: nowTime(),
+      });
+    } finally {
+      setBusyState('idle');
+    }
+  };
+
+  const handleToggleVoiceNote = async () => {
+    if (isRecording) {
+      mediaRecorderRef.current?.stop();
+      setIsRecording(false);
+      return;
+    }
+    if (!activeInterview || busyState !== 'idle') return;
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      appendMessage({
+        id: makeId(),
+        sender: 'bot',
+        kind: 'text',
+        text: 'Voice recording is not supported in this browser tab. You can type your answer below instead (voice notes work natively on Telegram too).',
+        time: nowTime(),
+      });
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const recorder = new MediaRecorder(stream);
+      audioChunksRef.current = [];
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) audioChunksRef.current.push(ev.data);
+      };
+      recorder.onstop = () => {
+        stream.getTracks().forEach((t) => t.stop());
+        const mimeType = (recorder.mimeType || 'audio/webm').split(';')[0];
+        const blob = new Blob(audioChunksRef.current, { type: mimeType });
+        const reader = new FileReader();
+        reader.onload = () => {
+          const dataUrl = String(reader.result || '');
+          const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
+          appendMessage({
+            id: makeId(),
+            sender: 'user',
+            kind: 'text',
+            text: `🎤 Voice answer (${Math.max(1, Math.round(blob.size / 1024))} KB)`,
+            time: nowTime(),
+          });
+          void submitInterviewAnswer({ audioBase64: base64, audioMimeType: mimeType });
+        };
+        reader.readAsDataURL(blob);
+      };
+      mediaRecorderRef.current = recorder;
+      recorder.start();
+      setIsRecording(true);
+    } catch {
+      appendMessage({
+        id: makeId(),
+        sender: 'bot',
+        kind: 'text',
+        text: 'Microphone access was blocked. Allow microphone permission or type your answer instead.',
+        time: nowTime(),
+      });
+    }
+  };
+
+  const handlePastedJobUrl = async (jobUrl: string) => {
+    setBusyState('fetching');
+    try {
+      const res = await fetch('/api/hunt/manual', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: jobUrl }),
+      });
+      const data = (await res.json()) as ManualJobResponse & { error?: string };
+      if (!res.ok || !data.job) throw new Error(data.error || 'Could not fetch that job URL.');
+      const job = data.job;
+      if (!job.is_safe) {
+        appendMessage({
+          id: makeId(),
+          sender: 'bot',
+          kind: 'text',
+          text: `⚠️ Scam Shield flagged "${job.title}" at ${job.company}: ${job.scam_reason || 'Suspicious posting.'}`,
+          time: nowTime(),
+        });
+        return;
+      }
+      if (!cvText.trim()) {
+        appendMessage({
+          id: makeId(),
+          sender: 'bot',
+          kind: 'text',
+          text: `Verified safe: ${job.title} at ${job.company}. Upload your CV (or load the sample CV) first, then paste the link again for your Cover Letter PDF & Auto-Fill Kit.`,
+          time: nowTime(),
+          showOnboardingActions: true,
+        });
+        return;
+      }
+      setBusyState('drafting');
+      const packRes = await fetch('/api/apply-pack', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          cvText,
+          job: {
+            title: job.title,
+            company: job.company,
+            location: job.location,
+            clean_summary: job.clean_summary,
+            description: job.description,
+            url: job.url,
+          },
+          gapQuestion: `How does your background fit ${job.title} at ${job.company}?`,
+          gapAnswer: '',
+        }),
+      });
+      const pack = (await packRes.json()) as ApplyPackResponse & { error?: string };
+      if (!packRes.ok || !pack.tailored_cv || !pack.cover_note) {
+        throw new Error(pack.error || 'Could not draft cover letter pack.');
+      }
+      appendMessage({
+        id: makeId(),
+        sender: 'bot',
+        kind: 'apply_pack',
+        time: nowTime(),
+        jobTitle: job.title,
+        company: job.company,
+        jobUrl: job.url,
+        jobRecord: job,
+        pack,
+      });
+    } catch (err) {
+      appendMessage({
+        id: makeId(),
+        sender: 'bot',
+        kind: 'text',
+        text: err instanceof Error ? err.message : 'Unable to process that job link.',
+        time: nowTime(),
+      });
+    } finally {
+      setBusyState('idle');
+    }
+  };
+
   const handleSendSubmit = async (e: FormEvent) => {
     e.preventDefault();
     const trimmed = inputText.trim();
@@ -529,10 +857,23 @@ export function TelegramSimulator({
         id: makeId(),
         sender: 'bot',
         kind: 'text',
-        text: 'Welcome back! Upload a CV, load the sample profile, or pick your work mode.',
+        text: 'Welcome back! Upload a CV, load the sample profile, paste any job link for an instant Cover Letter PDF, or pick your work mode.',
         time: nowTime(),
         showOnboardingActions: true,
         showModeKeyboard: Boolean(cvText),
+      });
+      return;
+    }
+
+    if (trimmed === '/stopprep') {
+      appendMessage({ id: makeId(), sender: 'user', kind: 'text', text: trimmed, time: nowTime() });
+      setActiveInterview(null);
+      appendMessage({
+        id: makeId(),
+        sender: 'bot',
+        kind: 'text',
+        text: 'Interview prep session ended. Click Practice Interview on any role to start again.',
+        time: nowTime(),
       });
       return;
     }
@@ -543,9 +884,22 @@ export function TelegramSimulator({
       return;
     }
 
+    if (activeInterview) {
+      appendMessage({ id: makeId(), sender: 'user', kind: 'text', text: trimmed, time: nowTime() });
+      await submitInterviewAnswer({ answerText: trimmed });
+      return;
+    }
+
     if (pendingApply) {
       appendMessage({ id: makeId(), sender: 'user', kind: 'text', text: trimmed, time: nowTime() });
       await runDraftApplyPack(trimmed);
+      return;
+    }
+
+    const urlMatch = trimmed.length < 400 ? trimmed.match(/https?:\/\/[^\s<>()"']+/i) : null;
+    if (urlMatch) {
+      appendMessage({ id: makeId(), sender: 'user', kind: 'text', text: trimmed, time: nowTime() });
+      await handlePastedJobUrl(urlMatch[0].replace(/[.,;:!?]+$/, ''));
       return;
     }
 
@@ -559,7 +913,7 @@ export function TelegramSimulator({
       id: makeId(),
       sender: 'bot',
       kind: 'text',
-      text: 'Paste your full CV text (120+ chars), upload a .pdf/.txt file, type /matches, or use the quick buttons above.',
+      text: 'Paste any job URL for an instant Cover Letter PDF, paste CV text (120+ chars), upload a .pdf/.txt file, or type /matches.',
       time: nowTime(),
       showOnboardingActions: !cvText,
       showMatchTrigger: Boolean(cvText),
@@ -756,6 +1110,27 @@ export function TelegramSimulator({
                     </button>
                   </div>
                 )}
+                {/* Interview Mode Picker */}
+                {!isUser && msg.prepJobChoice && (
+                  <div className="mt-2 grid w-full max-w-[90%] grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleStartInterview(msg.prepJobChoice!, 'technical')}
+                      disabled={busyState !== 'idle'}
+                      className="rounded-lg border border-violet-500/45 bg-violet-500/15 px-2.5 py-2 text-xs font-medium text-violet-200 transition-colors hover:bg-violet-500/25 disabled:opacity-50"
+                    >
+                      Technical
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleStartInterview(msg.prepJobChoice!, 'behavioral')}
+                      disabled={busyState !== 'idle'}
+                      className="rounded-lg border border-sky-500/45 bg-sky-500/15 px-2.5 py-2 text-xs font-medium text-sky-200 transition-colors hover:bg-sky-500/25 disabled:opacity-50"
+                    >
+                      Behavioral
+                    </button>
+                  </div>
+                )}
               </div>
             );
           }
@@ -840,24 +1215,33 @@ export function TelegramSimulator({
                             ))}
                           </div>
                         ) : (
-                          <div className="grid grid-cols-2 gap-1.5">
+                          <div className="grid grid-cols-3 gap-1.5">
                             <button
                               type="button"
                               onClick={() => handleStartApply(match)}
                               disabled={busyState !== 'idle'}
-                              className="inline-flex items-center justify-center gap-1.5 rounded-md bg-emerald-600/20 px-2.5 py-1.5 text-xs font-medium text-emerald-300 transition-colors hover:bg-emerald-600/30 disabled:opacity-50 whitespace-nowrap"
+                              className="inline-flex items-center justify-center gap-1 rounded-md bg-emerald-600/20 px-2 py-1.5 text-[11px] font-medium text-emerald-300 transition-colors hover:bg-emerald-600/30 disabled:opacity-50 whitespace-nowrap"
                             >
                               <ThumbsUp className="h-3 w-3" />
-                              Prepare / Apply
+                              Apply
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => promptInterviewMode(match.job)}
+                              disabled={busyState !== 'idle'}
+                              className="inline-flex items-center justify-center gap-1 rounded-md bg-violet-600/20 px-2 py-1.5 text-[11px] font-medium text-violet-200 transition-colors hover:bg-violet-600/30 disabled:opacity-50 whitespace-nowrap"
+                            >
+                              <Mic className="h-3 w-3" />
+                              Prep
                             </button>
                             <button
                               type="button"
                               onClick={() => setRejectingJobId(match.job_id)}
                               disabled={busyState !== 'idle'}
-                              className="inline-flex items-center justify-center gap-1.5 rounded-md bg-slate-800 px-2.5 py-1.5 text-xs font-medium text-slate-300 transition-colors hover:bg-slate-700 disabled:opacity-50 whitespace-nowrap"
+                              className="inline-flex items-center justify-center gap-1 rounded-md bg-slate-800 px-2 py-1.5 text-[11px] font-medium text-slate-300 transition-colors hover:bg-slate-700 disabled:opacity-50 whitespace-nowrap"
                             >
                               <ThumbsDown className="h-3 w-3" />
-                              Not for me
+                              Skip
                             </button>
                           </div>
                         )}
@@ -879,6 +1263,7 @@ export function TelegramSimulator({
               jobUrl={msg.jobUrl}
               time={msg.time}
               pack={msg.pack}
+              onPracticeInterview={() => promptInterviewMode(msg.jobRecord)}
             />
           );
         })}
@@ -892,7 +1277,11 @@ export function TelegramSimulator({
                   ? 'Reading your CV...'
                   : busyState === 'matching'
                     ? 'Scoring verified jobs...'
-                    : 'Drafting tailored CV & cover note...'}
+                    : busyState === 'interview'
+                      ? 'Evaluating interview answer...'
+                      : busyState === 'fetching'
+                        ? 'Screening job link with Scam Shield...'
+                        : 'Drafting Cover Letter PDF, CV & kit...'}
               </span>
             </div>
           </div>
@@ -901,7 +1290,7 @@ export function TelegramSimulator({
         <div ref={scrollEndRef} />
       </div>
 
-      {/* Pending Gap Question Banner */}
+      {/* Pending Gap Question or Active Interview Banner */}
       {pendingApply && (
         <div className="flex items-center justify-between gap-2 border-t border-emerald-500/30 bg-emerald-950/35 px-4 py-2 text-xs text-emerald-200">
           <span className="truncate">
@@ -914,6 +1303,23 @@ export function TelegramSimulator({
             aria-label="Cancel reply"
           >
             Cancel
+          </button>
+        </div>
+      )}
+
+      {activeInterview && (
+        <div className="flex items-center justify-between gap-2 border-t border-violet-500/30 bg-violet-950/35 px-4 py-2 text-xs text-violet-200">
+          <span className="truncate">
+            Interview Coach ({activeInterview.mode}) · Q{activeInterview.questionNumber}/{activeInterview.totalQuestions} ·{' '}
+            <strong className="font-semibold">{activeInterview.job.company}</strong>
+          </span>
+          <button
+            type="button"
+            onClick={() => setActiveInterview(null)}
+            className="shrink-0 text-violet-300/80 hover:text-violet-100"
+            aria-label="Exit interview prep"
+          >
+            Exit
           </button>
         </div>
       )}
@@ -934,7 +1340,7 @@ export function TelegramSimulator({
         <button
           type="button"
           onClick={() => fileInputRef.current?.click()}
-          disabled={busyState !== 'idle'}
+          disabled={busyState !== 'idle' || isRecording}
           className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-slate-800 hover:text-slate-100 disabled:opacity-50"
           title="Upload .pdf or .txt CV"
           aria-label="Upload CV"
@@ -942,23 +1348,44 @@ export function TelegramSimulator({
           <Paperclip className="h-4 w-4" />
         </button>
 
+        {activeInterview && (
+          <button
+            type="button"
+            onClick={handleToggleVoiceNote}
+            disabled={busyState !== 'idle'}
+            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg transition-colors ${
+              isRecording
+                ? 'bg-red-600 text-white hover:bg-red-500'
+                : 'text-violet-300 hover:bg-violet-500/20'
+            } disabled:opacity-50`}
+            title={isRecording ? 'Stop recording & submit voice answer' : 'Record voice-note answer'}
+            aria-label={isRecording ? 'Stop recording' : 'Record voice note'}
+          >
+            {isRecording ? <Square className="h-3.5 w-3.5" /> : <Mic className="h-4 w-4" />}
+          </button>
+        )}
+
         <input
           ref={composerRef}
           type="text"
           value={inputText}
           onChange={(e) => setInputText(e.target.value)}
-          disabled={busyState !== 'idle'}
+          disabled={busyState !== 'idle' || isRecording}
           placeholder={
-            pendingApply
-              ? 'Type your 30-second answer...'
-              : 'Paste CV text, or type /start or /matches...'
+            isRecording
+              ? 'Recording voice answer... click stop to send'
+              : activeInterview
+                ? 'Type your answer or click the mic icon...'
+                : pendingApply
+                  ? 'Type your 30-second answer...'
+                  : 'Paste a job URL, CV text, or /matches...'
           }
           className="h-9 flex-1 rounded-lg border border-slate-800 bg-slate-950/75 px-3 text-xs text-slate-100 placeholder:text-slate-500 focus:border-emerald-500/70 focus:outline-none disabled:opacity-60"
         />
 
         <button
           type="submit"
-          disabled={!inputText.trim() || busyState !== 'idle'}
+          disabled={!inputText.trim() || busyState !== 'idle' || isRecording}
           className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-emerald-600 text-white transition-colors hover:bg-emerald-500 disabled:cursor-not-allowed disabled:bg-slate-800 disabled:text-slate-500"
           aria-label="Send message"
         >
