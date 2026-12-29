@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import JSZip from 'jszip';
 import type { NextFunction, Request, Response } from 'express';
-import { getLatestApplyPack } from '../store.ts';
+import { getApplyPackQueue, getLatestApplyPack } from '../store.ts';
 
 const EXTENSION_DIR = path.resolve(process.cwd(), 'extension');
 const EXTENSION_FILES = ['manifest.json', 'popup.html', 'popup.css', 'popup.js', 'README.txt'];
@@ -23,9 +23,34 @@ export function extensionCorsMiddleware(req: Request, res: Response, next: NextF
   next();
 }
 
-export function handleGetLatestPack(_req: Request, res: Response): void {
+function normalizeUrlForMatch(raw: string): string {
+  try {
+    const parsed = new URL(raw.trim());
+    return `${parsed.hostname.replace(/^www\./, '').toLowerCase()}${parsed.pathname
+      .replace(/\/+(apply|application)?\/?$/i, '')
+      .toLowerCase()}`;
+  } catch {
+    return raw.trim().toLowerCase();
+  }
+}
+
+export function handleGetLatestPack(req: Request, res: Response): void {
+  const queue = getApplyPackQueue();
+  const latest = getLatestApplyPack() ?? queue[0] ?? null;
+  const tabUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+  let matchedPack = null;
+
+  if (tabUrl) {
+    const targetNorm = normalizeUrlForMatch(tabUrl);
+    matchedPack =
+      queue.find((entry) => entry.jobUrl && normalizeUrlForMatch(entry.jobUrl) === targetNorm) ??
+      null;
+  }
+
   res.json({
-    latest: getLatestApplyPack(),
+    latest,
+    matchedPack,
+    queue,
   });
 }
 

@@ -72,8 +72,15 @@
       </details>
 
       <section id="packPreview" class="pack hidden">
+        <div id="packQueueWrap" class="field hidden">
+          <label for="packQueueSelect">Prepared Packs (Telegram / Web)</label>
+          <select id="packQueueSelect"></select>
+        </div>
         <div class="pack-head">
-          <strong id="packRole">Selected Role</strong>
+          <div class="pack-title-row">
+            <strong id="packRole">Selected Role</strong>
+            <span id="packBadge" class="badge">Ready</span>
+          </div>
           <span id="packCompany" class="muted"></span>
         </div>
         <p id="packHeadline" class="headline"></p>
@@ -87,6 +94,13 @@
           <button id="copyWhyBtn" type="button" class="btn btn-secondary btn-sm">
             Copy Why This Role
           </button>
+          <button id="markAppliedBtn" type="button" class="btn btn-outline btn-sm">
+            Mark Applied
+          </button>
+        </div>
+        <div id="smartAnswersWrap" class="qa-wrap hidden">
+          <p class="qa-heading">Tailored Q&amp;A (click to copy)</p>
+          <div id="smartAnswersList" class="qa-list"></div>
         </div>
       </section>
 

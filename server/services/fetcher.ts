@@ -1,6 +1,12 @@
 import crypto from 'node:crypto';
+import net from 'node:net';
 import { XMLParser } from 'fast-xml-parser';
-import type { HuntSourceStatus, JobSource, RawJob } from '../../shared/types.ts';
+import type {
+  HuntSourceStatus,
+  JobCategory,
+  RawJob,
+  RegionFocus,
+} from '../../shared/types.ts';
 
 const SLUG_REGEX = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
 const FETCH_TIMEOUT_MS = 9500;
@@ -65,12 +71,29 @@ export function safeHttpUrl(candidate: string | null | undefined): string | null
   }
 }
 
+function extractSlugOrUrl(token: string): string {
+  const trimmed = token.trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+    try {
+      const parsed = new URL(trimmed);
+      const parts = parsed.pathname.split('/').filter(Boolean);
+      const first = parts[0]?.toLowerCase() ?? '';
+      return SLUG_REGEX.test(first) ? first : '';
+    } catch {
+      return '';
+    }
+  }
+  const lower = trimmed.toLowerCase();
+  return SLUG_REGEX.test(lower) ? lower : '';
+}
+
 export function parseSlugs(raw: string | undefined, defaults: string[]): string[] {
   const source = typeof raw === 'string' && raw.trim().length > 0 ? raw : defaults.join(',');
   const cleaned = source
     .split(',')
-    .map((part) => part.trim().toLowerCase())
-    .filter((slug) => SLUG_REGEX.test(slug));
+    .map(extractSlugOrUrl)
+    .filter(Boolean);
   return Array.from(new Set(cleaned)).slice(0, 8);
 }
 
@@ -82,7 +105,7 @@ export function buildDedupeKey(company: string, title: string, location: string)
   return `${normalizePart(company)}|${normalizePart(title)}|${normalizePart(location)}`;
 }
 
-function buildJobId(dedupeKey: string): string {
+export function buildJobId(dedupeKey: string): string {
   return `job_${crypto.createHash('sha1').update(dedupeKey).digest('hex').slice(0, 12)}`;
 }
 
@@ -305,9 +328,40 @@ async function fetchAshby(slugs: string[]): Promise<{ jobs: RawJob[]; status: Hu
   };
 }
 
-async function fetchRemotive(): Promise<{ jobs: RawJob[]; status: HuntSourceStatus }> {
+const REMOTIVE_CATEGORY_MAP: Partial<Record<JobCategory, string>> = {
+  'software-dev': 'software-dev',
+  design: 'design',
+  writing: 'writing',
+  'customer-support': 'customer-support',
+  marketing: 'marketing',
+  sales: 'sales',
+  product: 'product',
+  data: 'data',
+  ops: 'devops-sysadmin',
+};
+
+const WWR_RSS_BY_CATEGORY: Partial<Record<JobCategory, string>> = {
+  'software-dev': 'https://weworkremotely.com/categories/remote-programming-jobs.rss',
+  design: 'https://weworkremotely.com/categories/remote-design-jobs.rss',
+  writing: 'https://weworkremotely.com/categories/remote-copywriting-jobs.rss',
+  'customer-support': 'https://weworkremotely.com/categories/remote-customer-support-jobs.rss',
+  marketing: 'https://weworkremotely.com/categories/remote-sales-and-marketing-jobs.rss',
+  sales: 'https://weworkremotely.com/categories/remote-sales-and-marketing-jobs.rss',
+  product: 'https://weworkremotely.com/categories/remote-product-jobs.rss',
+  data: 'https://weworkremotely.com/categories/remote-programming-jobs.rss',
+  ops: 'https://weworkremotely.com/categories/remote-devops-sysadmin-jobs.rss',
+};
+
+async function fetchRemotive(
+  query?: string,
+  category?: JobCategory
+): Promise<{ jobs: RawJob[]; status: HuntSourceStatus }> {
   try {
-    const data = (await fetchJson('https://remotive.com/api/remote-jobs?limit=25')) as {
+    const qs = new URLSearchParams({ limit: '25' });
+    if (query?.trim()) qs.set('search', query.trim().slice(0, 80));
+    const remotiveCat = category && category !== 'all' ? REMOTIVE_CATEGORY_MAP[category] : undefined;
+    if (remotiveCat) qs.set('category', remotiveCat);
+    const data = (await fetchJson(`https://remotive.com/api/remote-jobs?${qs.toString()}`)) as {
       jobs?: Array<{
         title?: string;
         company_name?: string;
@@ -363,9 +417,14 @@ async function fetchRemotive(): Promise<{ jobs: RawJob[]; status: HuntSourceStat
   }
 }
 
-async function fetchWeWorkRemotely(): Promise<{ jobs: RawJob[]; status: HuntSourceStatus }> {
+async function fetchWeWorkRemotely(
+  category?: JobCategory
+): Promise<{ jobs: RawJob[]; status: HuntSourceStatus }> {
   try {
-    const response = await fetch('https://weworkremotely.com/remote-jobs.rss', {
+    const rssUrl =
+      (category && category !== 'all' ? WWR_RSS_BY_CATEGORY[category] : undefined) ||
+      'https://weworkremotely.com/remote-jobs.rss';
+    const response = await fetch(rssUrl, {
       method: 'GET',
       headers: {
         Accept: 'application/rss+xml, application/xml, text/xml',
@@ -458,50 +517,490 @@ async function fetchWeWorkRemotely(): Promise<{ jobs: RawJob[]; status: HuntSour
   }
 }
 
+async function fetchJobicy(
+  query?: string,
+  regionFocus?: RegionFocus
+): Promise<{ jobs: RawJob[]; status: HuntSourceStatus }> {
+  try {
+    const qs = new URLSearchParams({ count: '25' });
+    if (query?.trim()) {
+      qs.set('tag', query.trim().split(/\s+/)[0].slice(0, 40));
+    }
+    if (regionFocus === 'nigeria_west_africa' || regionFocus === 'all_africa') {
+      qs.set('geo', 'emea');
+    } else if (regionFocus === 'africa_friendly_remote') {
+      qs.set('geo', 'anywhere');
+    }
+    const data = (await fetchJson(`https://jobicy.com/api/v2/remote-jobs?${qs.toString()}`)) as {
+      jobs?: Array<{
+        jobTitle?: string;
+        companyName?: string;
+        jobGeo?: string;
+        url?: string;
+        jobDescription?: string;
+        jobExcerpt?: string;
+        pubDate?: string;
+        annualSalaryMin?: number;
+        annualSalaryMax?: number;
+        salaryCurrency?: string;
+      }>;
+    };
+    const list = Array.isArray(data.jobs) ? data.jobs : [];
+    const jobs: RawJob[] = [];
+    for (const item of list) {
+      const title = stripHtml(item.jobTitle, 180);
+      const company = stripHtml(item.companyName, 120) || 'Unknown Company';
+      const safeUrl = safeHttpUrl(item.url);
+      if (!title || !safeUrl) continue;
+      const location = stripHtml(item.jobGeo, 140) || 'Anywhere';
+      const compensation =
+        item.annualSalaryMin && item.annualSalaryMax
+          ? `${item.salaryCurrency || '$'}${item.annualSalaryMin}–${item.annualSalaryMax}`
+          : null;
+      const dedupeKey = buildDedupeKey(company, title, location);
+      jobs.push({
+        id: buildJobId(dedupeKey),
+        dedupeKey,
+        source: 'jobicy',
+        company,
+        title,
+        location,
+        url: safeUrl,
+        description: stripHtml(item.jobDescription || item.jobExcerpt, 2400),
+        publishedAt: item.pubDate || null,
+        compensation,
+      });
+    }
+    return {
+      jobs,
+      status: { source: 'jobicy', label: 'Jobicy', fetched: jobs.length, ok: true },
+    };
+  } catch (err) {
+    return {
+      jobs: [],
+      status: {
+        source: 'jobicy',
+        label: 'Jobicy',
+        fetched: 0,
+        ok: false,
+        error: err instanceof Error ? err.message : 'failed',
+      },
+    };
+  }
+}
+
+async function fetchRemoteOk(query?: string): Promise<{ jobs: RawJob[]; status: HuntSourceStatus }> {
+  try {
+    const firstTag = query?.trim() ? query.trim().split(/\s+/)[0].replace(/[^a-z0-9-]/gi, '') : '';
+    const url = firstTag
+      ? `https://remoteok.com/api?tag=${encodeURIComponent(firstTag.toLowerCase())}`
+      : 'https://remoteok.com/api';
+    const data = await fetchJson(url);
+    if (!Array.isArray(data)) {
+      throw new Error('Unexpected response format');
+    }
+    const jobs: RawJob[] = [];
+    for (const raw of data.slice(1, 28) as Array<{
+      position?: string;
+      company?: string;
+      location?: string;
+      url?: string;
+      apply_url?: string;
+      description?: string;
+      date?: string;
+      salary_min?: number;
+      salary_max?: number;
+      tags?: string[];
+    }>) {
+      const title = stripHtml(raw.position, 180);
+      const company = stripHtml(raw.company, 120) || 'Unknown Company';
+      const safeUrl = safeHttpUrl(raw.apply_url || raw.url);
+      if (!title || !safeUrl) continue;
+      const location = stripHtml(raw.location, 140) || 'Worldwide Remote';
+      const compensation =
+        raw.salary_min && raw.salary_max ? `$${raw.salary_min}–$${raw.salary_max}` : null;
+      const tagsLine = Array.isArray(raw.tags) && raw.tags.length > 0 ? `Tags: ${raw.tags.slice(0, 6).join(', ')}\n` : '';
+      const dedupeKey = buildDedupeKey(company, title, location);
+      jobs.push({
+        id: buildJobId(dedupeKey),
+        dedupeKey,
+        source: 'remoteok',
+        company,
+        title,
+        location,
+        url: safeUrl,
+        description: stripHtml(`${tagsLine}${raw.description || ''}`, 2400),
+        publishedAt: raw.date || null,
+        compensation,
+      });
+    }
+    return {
+      jobs,
+      status: { source: 'remoteok', label: 'RemoteOK', fetched: jobs.length, ok: true },
+    };
+  } catch (err) {
+    return {
+      jobs: [],
+      status: {
+        source: 'remoteok',
+        label: 'RemoteOK',
+        fetched: 0,
+        ok: false,
+        error: err instanceof Error ? err.message : 'failed',
+      },
+    };
+  }
+}
+
+async function fetchArbeitnow(): Promise<{ jobs: RawJob[]; status: HuntSourceStatus }> {
+  try {
+    const data = (await fetchJson('https://www.arbeitnow.com/api/job-board-api')) as {
+      data?: Array<{
+        title?: string;
+        company_name?: string;
+        location?: string;
+        remote?: boolean;
+        url?: string;
+        description?: string;
+        created_at?: number;
+      }>;
+    };
+    const list = Array.isArray(data.data) ? data.data.slice(0, 25) : [];
+    const jobs: RawJob[] = [];
+    for (const item of list) {
+      const title = stripHtml(item.title, 180);
+      const company = stripHtml(item.company_name, 120) || 'Unknown Company';
+      const safeUrl = safeHttpUrl(item.url);
+      if (!title || !safeUrl) continue;
+      const baseLoc = stripHtml(item.location, 120);
+      const location = item.remote
+        ? baseLoc && !baseLoc.toLowerCase().includes('remote')
+          ? `${baseLoc} (Remote)`
+          : baseLoc || 'Remote'
+        : baseLoc || 'Not specified';
+      const dedupeKey = buildDedupeKey(company, title, location);
+      jobs.push({
+        id: buildJobId(dedupeKey),
+        dedupeKey,
+        source: 'arbeitnow',
+        company,
+        title,
+        location,
+        url: safeUrl,
+        description: stripHtml(item.description, 2400),
+        publishedAt: item.created_at ? new Date(item.created_at * 1000).toISOString() : null,
+        compensation: null,
+      });
+    }
+    return {
+      jobs,
+      status: { source: 'arbeitnow', label: 'Arbeitnow', fetched: jobs.length, ok: true },
+    };
+  } catch (err) {
+    return {
+      jobs: [],
+      status: {
+        source: 'arbeitnow',
+        label: 'Arbeitnow',
+        fetched: 0,
+        ok: false,
+        error: err instanceof Error ? err.message : 'failed',
+      },
+    };
+  }
+}
+
+export function isPrivateOrLocalHostname(hostname: string): boolean {
+  const clean = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (!clean) return true;
+  if (
+    clean === 'localhost' ||
+    clean === 'localhost.localdomain' ||
+    clean.endsWith('.local') ||
+    clean.endsWith('.internal')
+  ) {
+    return true;
+  }
+  const ipVersion = net.isIP(clean);
+  if (ipVersion === 4) {
+    const parts = clean.split('.').map(Number);
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+  }
+  if (ipVersion === 6) {
+    if (clean === '::1' || clean === '::') return true;
+    if (clean.startsWith('fc') || clean.startsWith('fd') || clean.startsWith('fe80')) return true;
+    if (clean.startsWith('::ffff:')) {
+      return isPrivateOrLocalHostname(clean.slice(7));
+    }
+  }
+  return false;
+}
+
+export async function fetchManualJobPage(rawUrl: string): Promise<{
+  url: string;
+  title: string;
+  company: string;
+  description: string;
+}> {
+  const safeUrl = safeHttpUrl(rawUrl);
+  if (!safeUrl) {
+    throw new Error('Please enter a valid http:// or https:// job posting URL.');
+  }
+  const parsed = new URL(safeUrl);
+  if (isPrivateOrLocalHostname(parsed.hostname)) {
+    throw new Error('Private or local network URLs are not allowed.');
+  }
+
+  const response = await fetch(safeUrl, {
+    method: 'GET',
+    headers: {
+      Accept: 'text/html,application/xhtml+xml,text/plain;q=0.9',
+      'User-Agent': 'Mozilla/5.0 (compatible; ScoutCareerCopilot/1.0)',
+    },
+    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    redirect: 'follow',
+  });
+
+  if (response.url) {
+    const finalParsed = new URL(response.url);
+    if (isPrivateOrLocalHostname(finalParsed.hostname)) {
+      throw new Error('Redirected to a disallowed private URL.');
+    }
+  }
+
+  if (!response.ok) {
+    throw new Error(`Site returned HTTP ${response.status}. Paste the job description text instead.`);
+  }
+
+  const rawHtml = (await response.text()).slice(0, 1_500_000);
+  const titleMatch = rawHtml.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  const h1Match = rawHtml.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
+  const ogTitleMatch = rawHtml.match(
+    /<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i
+  );
+  const title =
+    stripHtml(h1Match?.[1] || ogTitleMatch?.[1] || titleMatch?.[1] || '', 180) || 'Role Posting';
+
+  const host = parsed.hostname.replace(/^www\./, '');
+  const companyGuess = host.split('.')[0] || host;
+  const company = companyGuess.charAt(0).toUpperCase() + companyGuess.slice(1);
+  const description = stripHtml(rawHtml, 5000);
+
+  if (description.length < 120) {
+    throw new Error(
+      'This site appears to block automated reading (login/CAPTCHA/JS wall). Please copy and paste the job description text below.'
+    );
+  }
+
+  return {
+    url: response.url || safeUrl,
+    title,
+    company,
+    description,
+  };
+}
+
+function scoreJobRelevance(
+  job: RawJob,
+  query?: string,
+  regionFocus?: RegionFocus
+): number {
+  let score = 0;
+  const hay = `${job.title} ${job.company} ${job.location} ${job.description.slice(0, 600)}`.toLowerCase();
+
+  if (query?.trim()) {
+    const tokens = query
+      .toLowerCase()
+      .split(/\s+/)
+      .filter((t) => t.length >= 2);
+    for (const tok of tokens) {
+      if (job.title.toLowerCase().includes(tok)) score += 6;
+      else if (hay.includes(tok)) score += 2;
+    }
+  }
+
+  if (regionFocus === 'nigeria_west_africa') {
+    if (/\b(nigeria|lagos|abuja|port harcourt|west africa|ghana|accra|wat|africa)\b/i.test(hay)) {
+      score += 8;
+    } else if (/\b(worldwide|anywhere|global|emea)\b/i.test(hay)) {
+      score += 3;
+    }
+  } else if (regionFocus === 'all_africa') {
+    if (/\b(africa|nigeria|lagos|kenya|nairobi|south africa|cape town|johannesburg|egypt|cairo|ghana|rwanda|emea)\b/i.test(hay)) {
+      score += 8;
+    } else if (/\b(worldwide|anywhere|global)\b/i.test(hay)) {
+      score += 3;
+    }
+  } else if (regionFocus === 'africa_friendly_remote') {
+    if (/\b(worldwide|anywhere|global|emea|africa|remote - global)\b/i.test(hay)) {
+      score += 4;
+    }
+  }
+
+  return score;
+}
+
 export interface FetchAllParams {
   greenhouseSlugs?: string;
   leverSlugs?: string;
   ashbySlugs?: string;
+  query?: string;
+  category?: JobCategory;
+  regionFocus?: RegionFocus;
+  forceRefresh?: boolean;
 }
 
-export async function fetchAllSources(params: FetchAllParams): Promise<{
+export interface FetchAllResult {
   jobs: RawJob[];
   sources: HuntSourceStatus[];
   totalFetched: number;
-}> {
-  const ghSlugs = parseSlugs(params.greenhouseSlugs, ['paystack', 'flutterwave', 'monzo']);
+  fromCache?: boolean;
+}
+
+const DEFAULT_FETCH_CACHE_TTL_MS = 10 * 60 * 1000;
+const fetchCache = new Map<string, { value: FetchAllResult; expiresAt: number }>();
+const inFlightFetches = new Map<string, Promise<FetchAllResult>>();
+
+function getFetchCacheTtlMs(): number {
+  const raw = Number(process.env.JOB_FETCH_CACHE_TTL_MS);
+  if (Number.isFinite(raw) && raw >= 0) return raw;
+  return DEFAULT_FETCH_CACHE_TTL_MS;
+}
+
+function buildFetchCacheKey(
+  ghSlugs: string[],
+  lvSlugs: string[],
+  abSlugs: string[],
+  query?: string,
+  category?: JobCategory,
+  regionFocus?: RegionFocus
+): string {
+  return JSON.stringify({
+    gh: [...ghSlugs].sort(),
+    lv: [...lvSlugs].sort(),
+    ab: [...abSlugs].sort(),
+    q: (query || '').trim().toLowerCase(),
+    cat: category || 'all',
+    reg: regionFocus || 'worldwide',
+  });
+}
+
+export function clearFetchCache(): void {
+  fetchCache.clear();
+  inFlightFetches.clear();
+}
+
+export async function fetchAllSources(params: FetchAllParams): Promise<FetchAllResult> {
+  const ghSlugs = parseSlugs(params.greenhouseSlugs, ['monzo']);
   const lvSlugs = parseSlugs(params.leverSlugs, ['unlimit']);
   const abSlugs = parseSlugs(params.ashbySlugs, ['linear']);
+  const query = params.query?.trim() || '';
+  const category = params.category || 'all';
+  const regionFocus = params.regionFocus || 'africa_friendly_remote';
 
-  const [gh, lv, ab, rm, wwr] = await Promise.all([
-    fetchGreenhouse(ghSlugs),
-    fetchLever(lvSlugs),
-    fetchAshby(abSlugs),
-    fetchRemotive(),
-    fetchWeWorkRemotely(),
-  ]);
+  const cacheKey = buildFetchCacheKey(ghSlugs, lvSlugs, abSlugs, query, category, regionFocus);
+  const ttlMs = getFetchCacheTtlMs();
 
-  const buckets: RawJob[][] = [gh.jobs, lv.jobs, ab.jobs, rm.jobs, wwr.jobs];
-  const totalFetched = buckets.reduce((sum, b) => sum + b.length, 0);
-
-  // Interleave across sources so every batch represents a balanced cross-section
-  const interleaved: RawJob[] = [];
-  const seen = new Set<string>();
-  const maxLen = Math.max(...buckets.map((b) => b.length), 0);
-
-  for (let i = 0; i < maxLen; i++) {
-    for (const bucket of buckets) {
-      const job = bucket[i];
-      if (!job) continue;
-      if (seen.has(job.dedupeKey)) continue;
-      seen.add(job.dedupeKey);
-      interleaved.push(job);
+  if (!params.forceRefresh && ttlMs > 0) {
+    const cached = fetchCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return { ...cached.value, fromCache: true };
+    }
+    const existingFlight = inFlightFetches.get(cacheKey);
+    if (existingFlight) {
+      const result = await existingFlight;
+      return { ...result, fromCache: true };
     }
   }
 
-  return {
-    jobs: interleaved,
-    sources: [gh.status, lv.status, ab.status, rm.status, wwr.status],
-    totalFetched,
-  };
+  const fetchPromise = (async (): Promise<FetchAllResult> => {
+    const [gh, lv, ab, rm, wwr, jc, rok, an] = await Promise.all([
+      fetchGreenhouse(ghSlugs),
+      fetchLever(lvSlugs),
+      fetchAshby(abSlugs),
+      fetchRemotive(query, category),
+      fetchWeWorkRemotely(category),
+      fetchJobicy(query, regionFocus),
+      fetchRemoteOk(query),
+      fetchArbeitnow(),
+    ]);
+
+    const buckets: RawJob[][] = [
+      gh.jobs,
+      lv.jobs,
+      ab.jobs,
+      rm.jobs,
+      wwr.jobs,
+      jc.jobs,
+      rok.jobs,
+      an.jobs,
+    ];
+    const totalFetched = buckets.reduce((sum, b) => sum + b.length, 0);
+
+    // Interleave across sources so every batch represents a balanced cross-section
+    const interleaved: RawJob[] = [];
+    const seen = new Set<string>();
+    const maxLen = Math.max(...buckets.map((b) => b.length), 0);
+
+    for (let i = 0; i < maxLen; i++) {
+      for (const bucket of buckets) {
+        const job = bucket[i];
+        if (!job) continue;
+        if (seen.has(job.dedupeKey)) continue;
+        seen.add(job.dedupeKey);
+        interleaved.push(job);
+      }
+    }
+
+    // Prioritize matching keywords and region focus while preserving source interleaving on ties
+    const sorted =
+      query || regionFocus !== 'worldwide'
+        ? interleaved
+            .map((job, idx) => ({
+              job,
+              idx,
+              relevance: scoreJobRelevance(job, query, regionFocus),
+            }))
+            .sort((a, b) => b.relevance - a.relevance || a.idx - b.idx)
+            .map((entry) => entry.job)
+        : interleaved;
+
+    const result: FetchAllResult = {
+      jobs: sorted,
+      sources: [
+        gh.status,
+        lv.status,
+        ab.status,
+        rm.status,
+        wwr.status,
+        jc.status,
+        rok.status,
+        an.status,
+      ],
+      totalFetched,
+      fromCache: false,
+    };
+
+    if (ttlMs > 0 && totalFetched > 0) {
+      fetchCache.set(cacheKey, {
+        value: result,
+        expiresAt: Date.now() + ttlMs,
+      });
+    }
+    return result;
+  })();
+
+  inFlightFetches.set(cacheKey, fetchPromise);
+  try {
+    return await fetchPromise;
+  } finally {
+    if (inFlightFetches.get(cacheKey) === fetchPromise) {
+      inFlightFetches.delete(cacheKey);
+    }
+  }
 }

@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import type {
   ApplyPackResponse,
+  JobRecord,
   MatchItem,
   MatchResponse,
   RejectionFeedback,
@@ -25,6 +26,7 @@ import { ScoutLogo } from './ScoutLogo.tsx';
 interface TelegramSimulatorProps {
   verifiedJobCount: number;
   onRequestHunt: () => void;
+  externalJobRequest?: { job: JobRecord; requestId: number } | null;
 }
 
 type ChatMessage =
@@ -96,7 +98,11 @@ function initialMessages(): ChatMessage[] {
   ];
 }
 
-export function TelegramSimulator({ verifiedJobCount, onRequestHunt }: TelegramSimulatorProps) {
+export function TelegramSimulator({
+  verifiedJobCount,
+  onRequestHunt,
+  externalJobRequest,
+}: TelegramSimulatorProps) {
   const [messages, setMessages] = useState<ChatMessage[]>(() => initialMessages());
   const [cvText, setCvText] = useState('');
   const [cvLabel, setCvLabel] = useState<string | null>(null);
@@ -120,6 +126,57 @@ export function TelegramSimulator({ verifiedJobCount, onRequestHunt }: TelegramS
   useEffect(() => {
     scrollEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [messages, busyState]);
+
+  const lastExternalIdRef = useRef<number>(0);
+  useEffect(() => {
+    if (!externalJobRequest || externalJobRequest.requestId === lastExternalIdRef.current) return;
+    lastExternalIdRef.current = externalJobRequest.requestId;
+    const job = externalJobRequest.job;
+    if (!cvText.trim()) {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: makeId(),
+          sender: 'bot',
+          kind: 'text',
+          text: `Selected "${job.title}" at ${job.company}. Upload your CV (or load the sample profile) first, then click Prepare Pack again.`,
+          time: nowTime(),
+          showOnboardingActions: true,
+        },
+      ]);
+      return;
+    }
+    const syntheticMatch: MatchItem = {
+      job_id: job.id,
+      match_score: 0,
+      why_it_fits: job.clean_summary,
+      watch_out: '',
+      gap_questions: [
+        `What is one project or result that best proves your readiness for ${job.title} at ${job.company}?`,
+      ],
+      job,
+    };
+    const question = syntheticMatch.gap_questions[0];
+    setPendingApply({ match: syntheticMatch, question });
+    setMessages((prev) => [
+      ...prev,
+      {
+        id: makeId(),
+        sender: 'user',
+        kind: 'text',
+        text: `Prepare / Apply: ${job.title} at ${job.company}`,
+        time: nowTime(),
+      },
+      {
+        id: makeId(),
+        sender: 'bot',
+        kind: 'text',
+        text: `Quick 30-second check before I tailor your CV & cover note:\n\n${question}\n\nType your reply below and press Send.`,
+        time: nowTime(),
+      },
+    ]);
+    window.setTimeout(() => composerRef.current?.focus(), 60);
+  }, [externalJobRequest, cvText]);
 
   const appendMessage = (msg: ChatMessage) => {
     setMessages((prev) => [...prev, msg]);

@@ -1,10 +1,22 @@
 import express, { type Express } from 'express';
-import { z } from 'zod';
-import { getAllJobs, getLastHuntSummary, setLatestApplyPack } from './store.ts';
-import { extractCvFromPdf, runApplyPack, runHunt, runMatch } from './services/scout.ts';
+import {
+  getAllJobs,
+  getLastHuntSummary,
+  markApplyPackApplied,
+  recordApplyPack,
+} from './store.ts';
+import {
+  extractCvFromPdf,
+  runApplyPack,
+  runHunt,
+  runManualJob,
+  runMatch,
+  runWebSearch,
+} from './services/scout.ts';
 import {
   getTelegramPollingStatus,
   handleTelegramWebhook,
+  sendTelegramNotice,
   startTelegramPolling,
   stopTelegramPolling,
 } from './routes/telegram.ts';
@@ -13,38 +25,57 @@ import {
   handleDownloadExtensionZip,
   handleGetLatestPack,
 } from './routes/extension.ts';
+import {
+  applyPackSchema,
+  huntSchema,
+  manualJobSchema,
+  markAppliedSchema,
+  matchSchema,
+  parseCvSchema,
+  webSearchSchema,
+} from './schemas.ts';
+import { createRateLimiter } from './middleware/rateLimit.ts';
 
-const huntSchema = z.object({
-  greenhouseSlugs: z.string().max(400).optional(),
-  leverSlugs: z.string().max(400).optional(),
-  ashbySlugs: z.string().max(400).optional(),
+const huntLimiter = createRateLimiter({
+  windowMs: 5 * 60 * 1000,
+  max: 5,
+  keyPrefix: 'hunt',
+  message: 'Hunt rate limit reached (max 5 hunts per 5 minutes). Please wait before hunting again.',
 });
 
-const matchSchema = z.object({
-  cvText: z.string().min(40, 'Please provide your CV text (at least 40 characters).').max(30000),
-  workModePreference: z.enum(['remote', 'hybrid', 'any']).default('remote'),
-  rejectionReasons: z.array(z.string().max(200)).max(40).default([]),
-  includeRestricted: z.boolean().optional().default(false),
+const matchLimiter = createRateLimiter({
+  windowMs: 5 * 60 * 1000,
+  max: 12,
+  keyPrefix: 'match',
+  message: 'Match rate limit reached. Please wait a minute before scoring again.',
 });
 
-const applyPackSchema = z.object({
-  cvText: z.string().min(40).max(30000),
-  job: z.object({
-    title: z.string().min(1).max(220),
-    company: z.string().min(1).max(160),
-    location: z.string().max(200).default(''),
-    clean_summary: z.string().max(1200).default(''),
-    description: z.string().max(6000).default(''),
-    url: z.string().max(1000).default(''),
-  }),
-  gapQuestion: z.string().max(600).optional(),
-  gapAnswer: z.string().max(3000).optional(),
+const applyPackLimiter = createRateLimiter({
+  windowMs: 5 * 60 * 1000,
+  max: 10,
+  keyPrefix: 'apply-pack',
+  message: 'Application pack rate limit reached. Please wait a moment before generating another pack.',
 });
 
-const parseCvSchema = z.object({
-  fileName: z.string().min(1).max(255),
-  mimeType: z.string().max(120).optional(),
-  base64Data: z.string().min(1).max(12_000_000),
+const parseCvLimiter = createRateLimiter({
+  windowMs: 5 * 60 * 1000,
+  max: 10,
+  keyPrefix: 'parse-cv',
+  message: 'CV parsing rate limit reached. Please wait a moment before uploading another file.',
+});
+
+const manualJobLimiter = createRateLimiter({
+  windowMs: 5 * 60 * 1000,
+  max: 10,
+  keyPrefix: 'manual-job',
+  message: 'Manual job screening limit reached. Please wait a minute before adding more links.',
+});
+
+const webSearchLimiter = createRateLimiter({
+  windowMs: 5 * 60 * 1000,
+  max: 5,
+  keyPrefix: 'web-search',
+  message: 'Web search limit reached (max 5 searches per 5 minutes). Please wait before searching again.',
 });
 
 export function createApiApp(): Express {
@@ -72,7 +103,7 @@ export function createApiApp(): Express {
     });
   });
 
-  app.post('/api/hunt', async (req, res) => {
+  app.post('/api/hunt', huntLimiter, async (req, res) => {
     const parsed = huntSchema.safeParse(req.body ?? {});
     if (!parsed.success) {
       res.status(400).json({ error: 'Invalid hunt parameters.' });
@@ -89,7 +120,43 @@ export function createApiApp(): Express {
     }
   });
 
-  app.post('/api/match', async (req, res) => {
+  app.post('/api/hunt/manual', manualJobLimiter, async (req, res) => {
+    const parsed = manualJobSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      const msg = parsed.error.issues[0]?.message || 'Invalid manual job submission.';
+      res.status(400).json({ error: msg });
+      return;
+    }
+    try {
+      const result = await runManualJob(parsed.data);
+      res.json(result);
+    } catch (err) {
+      console.error('/api/hunt/manual error:', err instanceof Error ? err.message : err);
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to fetch or screen that job listing.',
+      });
+    }
+  });
+
+  app.post('/api/hunt/web-search', webSearchLimiter, async (req, res) => {
+    const parsed = webSearchSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      const msg = parsed.error.issues[0]?.message || 'Invalid web search request.';
+      res.status(400).json({ error: msg });
+      return;
+    }
+    try {
+      const result = await runWebSearch(parsed.data);
+      res.json(result);
+    } catch (err) {
+      console.error('/api/hunt/web-search error:', err instanceof Error ? err.message : err);
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to run web job search right now.',
+      });
+    }
+  });
+
+  app.post('/api/match', matchLimiter, async (req, res) => {
     const parsed = matchSchema.safeParse(req.body ?? {});
     if (!parsed.success) {
       const msg = parsed.error.issues[0]?.message || 'Invalid match request.';
@@ -107,7 +174,7 @@ export function createApiApp(): Express {
     }
   });
 
-  app.post('/api/apply-pack', async (req, res) => {
+  app.post('/api/apply-pack', applyPackLimiter, async (req, res) => {
     const parsed = applyPackSchema.safeParse(req.body ?? {});
     if (!parsed.success) {
       res.status(400).json({ error: 'Invalid apply pack request.' });
@@ -115,14 +182,17 @@ export function createApiApp(): Express {
     }
     try {
       const result = await runApplyPack(parsed.data);
-      setLatestApplyPack({
+      const isExtensionOrigin = Boolean(req.header('origin')?.startsWith('chrome-extension://'));
+      const saved = recordApplyPack({
+        source: isExtensionOrigin ? 'extension' : 'web',
+        status: 'ready',
         jobTitle: parsed.data.job.title,
         company: parsed.data.job.company,
         jobUrl: parsed.data.job.url,
         pack: result,
         createdAt: new Date().toISOString(),
       });
-      res.json(result);
+      res.json({ ...result, _packMeta: { id: saved.id, status: saved.status, source: saved.source } });
     } catch (err) {
       console.error('/api/apply-pack error:', err instanceof Error ? err.message : err);
       res.status(502).json({
@@ -133,8 +203,33 @@ export function createApiApp(): Express {
 
   app.get('/api/extension/latest-pack', handleGetLatestPack);
   app.get('/api/extension/download', handleDownloadExtensionZip);
+  app.post('/api/extension/mark-applied', async (req, res) => {
+    const parsed = markAppliedSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid pack confirmation payload.' });
+      return;
+    }
+    const updated = markApplyPackApplied(parsed.data.packId);
+    if (!updated) {
+      res.status(404).json({ error: 'No matching apply pack found in memory.' });
+      return;
+    }
+    let telegramNotified = false;
+    if (updated.chatId && process.env.TELEGRAM_BOT_TOKEN?.trim()) {
+      try {
+        await sendTelegramNotice(
+          updated.chatId,
+          `✅ Confirmed Applied via Chrome Extension: ${updated.jobTitle} at ${updated.company}. Great work — send /matches whenever you're ready for the next role.`
+        );
+        telegramNotified = true;
+      } catch (err) {
+        console.warn('Mark-applied Telegram notice warning:', err instanceof Error ? err.message : err);
+      }
+    }
+    res.json({ pack: updated, telegramNotified });
+  });
 
-  app.post('/api/parse-cv', async (req, res) => {
+  app.post('/api/parse-cv', parseCvLimiter, async (req, res) => {
     const parsed = parseCvSchema.safeParse(req.body ?? {});
     if (!parsed.success) {
       res.status(400).json({ error: 'Invalid CV file payload.' });

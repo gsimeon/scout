@@ -5,7 +5,8 @@ import {
   getJobById,
   getLatestApplyPack,
   getTelegramSession,
-  setLatestApplyPack,
+  markApplyPackApplied,
+  recordApplyPack,
   updateTelegramSession,
 } from '../store.ts';
 import { extractCvFromPdf, runApplyPack, runHunt, runMatch } from '../services/scout.ts';
@@ -42,6 +43,9 @@ const REASON_LABELS: Record<string, string> = {
   location_pay: 'Location / Pay',
   level: 'Wrong Level',
 };
+
+const TELEGRAM_HUNT_COOLDOWN_MS = 60 * 1000;
+const lastTelegramHuntByChat = new Map<string, number>();
 
 function verifyTelegramSecret(req: Request): boolean {
   const configured = process.env.TELEGRAM_WEBHOOK_SECRET?.trim();
@@ -133,6 +137,10 @@ async function sendText(
   }
 }
 
+export async function sendTelegramNotice(chatId: string, text: string): Promise<void> {
+  await sendText(chatId, text);
+}
+
 async function sendTelegramDocument(
   chatId: string,
   buffer: Buffer,
@@ -200,7 +208,8 @@ async function sendApplyPackToTelegram(
   jobTitle: string,
   company: string,
   jobUrl: string,
-  pack: ApplyPackResponse
+  pack: ApplyPackResponse,
+  packId?: string
 ): Promise<void> {
   const applyLink = getDirectFormUrl(jobUrl);
   const f = pack.form_fields;
@@ -236,13 +245,25 @@ async function sendApplyPackToTelegram(
     fieldLines.length > 0 ? fieldLines.join('\n') : 'No contact details found in your CV.',
     f?.whyThisRole ? `\nWhy This Role:\n${f.whyThisRole}` : '',
     qaLines ? `\nTailored Form Answers:\n${qaLines}` : '',
-    `\nDirect Application Form:\n${applyLink}`,
-    '\nSend /autofill to view this kit again, or /packjson for a JSON file you can paste directly into the Scout Chrome extension.',
+    applyLink ? `\nDirect Application Form:\n${applyLink}` : '',
+    '\nDesktop Chrome Extension: open the application form, click "Pull Latest Pack from Scout" to auto-fill all fields & custom Q&As, review, and click Submit yourself.\n\nSend /autofill anytime or /packjson for a JSON file.',
   ]
     .filter(Boolean)
     .join('\n');
 
-  await sendText(chatId, autofillMsg);
+  const keyboardRows: Array<Array<Record<string, string>>> = [];
+  if (applyLink && (applyLink.startsWith('https://') || applyLink.startsWith('http://'))) {
+    keyboardRows.push([{ text: '🚀 Open Application Form', url: applyLink }]);
+  }
+  if (packId) {
+    keyboardRows.push([{ text: '✅ Mark Applied', callback_data: `applied:${packId}` }]);
+  }
+
+  await sendText(
+    chatId,
+    autofillMsg,
+    keyboardRows.length > 0 ? { inline_keyboard: keyboardRows } : undefined
+  );
 
   // 3) Deliver the tailored ATS CV as a real downloadable PDF inside Telegram
   try {
@@ -381,6 +402,17 @@ export async function processTelegramUpdate(update: TelegramUpdate): Promise<voi
           `Before I draft your tailored CV and cover note for ${job.title} at ${job.company}, quick 30-second question:\n\n${question}\n\nReply here with a sentence or two.`
         );
       }
+    } else if (data.startsWith('applied:')) {
+      const packId = data.slice(8).trim();
+      const updated = markApplyPackApplied(packId);
+      if (updated) {
+        await sendText(
+          chatId,
+          `✅ Logged as Applied: ${updated.jobTitle} at ${updated.company}. Good luck — send /matches whenever you want to prep your next application.`
+        );
+      } else {
+        await sendText(chatId, 'Could not find that pack in memory. It may have cleared after a server restart.');
+      }
     }
     return;
   }
@@ -413,8 +445,45 @@ export async function processTelegramUpdate(update: TelegramUpdate): Promise<voi
         latest.jobTitle,
         latest.company,
         latest.jobUrl,
-        latest.pack
+        latest.pack,
+        latest.id
       );
+    }
+  } else if (cmd === '/apply') {
+    const requestedJobId = text.split(/\s+/).slice(1).join(' ').trim();
+    if (!requestedJobId) {
+      if (session.lastMatches.length === 0) {
+        await sendText(
+          chatId,
+          'Usage: /apply <job_id>\nRun /hunt and /matches first to see your scored roles and tap Prepare / Apply.'
+        );
+      } else {
+        const list = session.lastMatches
+          .map((m) => `• ${m.match_score}% ${m.job.title} (${m.job.company}) — /apply ${m.job_id}`)
+          .join('\n');
+        await sendText(chatId, `Pick a role to prepare your Auto-Fill Kit:\n\n${list}`);
+      }
+    } else {
+      const match = session.lastMatches.find((m) => m.job_id === requestedJobId);
+      const job = match?.job ?? getJobById(requestedJobId);
+      if (!job) {
+        await sendText(
+          chatId,
+          `I couldn't find job ID "${requestedJobId}". Send /matches to refresh your list.`
+        );
+      } else {
+        const question =
+          match?.gap_questions?.[0] ||
+          `What is one project or result that best proves you can deliver as ${job.title} at ${job.company}?`;
+        updateTelegramSession(chatId, {
+          pendingApplyJobId: job.id,
+          pendingGapQuestion: question,
+        });
+        await sendText(
+          chatId,
+          `Before I draft your tailored CV and Auto-Fill Kit for ${job.title} at ${job.company}, quick 30-second question:\n\n${question}\n\nReply here with a sentence or two.`
+        );
+      }
     }
   } else if (cmd === '/packjson') {
     const latest = getLatestApplyPack();
@@ -458,9 +527,20 @@ export async function processTelegramUpdate(update: TelegramUpdate): Promise<voi
       'Scout Auto-Fill Chrome Extension (.zip). On desktop Chrome: unzip, open chrome://extensions, enable Developer mode, and click Load unpacked.'
     );
   } else if (cmd === '/hunt') {
+    const now = Date.now();
+    const lastHunt = lastTelegramHuntByChat.get(chatId) ?? 0;
+    const remainingSec = Math.ceil((lastHunt + TELEGRAM_HUNT_COOLDOWN_MS - now) / 1000);
+    if (remainingSec > 0) {
+      await sendText(
+        chatId,
+        `Cooldown active — please wait ${remainingSec}s before running /hunt again. Send /matches to score jobs already in your pool.`
+      );
+      return;
+    }
+    lastTelegramHuntByChat.set(chatId, now);
     await sendText(
       chatId,
-      'Hunting live verified jobs across Greenhouse, Lever, Ashby, Remotive, and WeWorkRemotely...'
+      'Hunting live verified jobs across Greenhouse, Lever, Ashby, Remotive, WeWorkRemotely, Jobicy, RemoteOK, and Arbeitnow...'
     );
     const hunted = await runHunt({});
     await sendText(
@@ -565,14 +645,18 @@ export async function processTelegramUpdate(update: TelegramUpdate): Promise<voi
       });
       // Only clear pendingApplyJobId after generation succeeds
       updateTelegramSession(chatId, { pendingApplyJobId: null, pendingGapQuestion: null });
-      setLatestApplyPack({
+      const saved = recordApplyPack({
+        jobId: job.id,
+        chatId,
+        source: 'telegram',
+        status: 'ready',
         jobTitle: job.title,
         company: job.company,
         jobUrl: job.url,
         pack,
         createdAt: new Date().toISOString(),
       });
-      await sendApplyPackToTelegram(chatId, job.title, job.company, job.url, pack);
+      await sendApplyPackToTelegram(chatId, job.title, job.company, job.url, pack, saved.id);
     }
   } else if (text.length >= 120) {
     updateTelegramSession(chatId, { cvText: text });

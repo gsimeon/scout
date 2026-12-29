@@ -1,27 +1,55 @@
+import crypto from 'node:crypto';
 import type {
   ApplyPackResponse,
   EligibilityScope,
   HuntResponse,
+  JobCategory,
   JobRecord,
   JobScreening,
+  ManualJobResponse,
   MatchItem,
   MatchResponse,
   RawJob,
+  RegionFocus,
+  WebSearchResponse,
   WorkMode,
   WorkModePreference,
 } from '../../shared/types.ts';
-import { extractTextWithGeminiDocument, generateStructuredJson } from '../gemini.ts';
+import {
+  extractTextWithGeminiDocument,
+  generateStructuredJson,
+  searchWebWithGemini,
+} from '../gemini.ts';
 import {
   computePoolStats,
   getAllJobs,
+  getCachedScreening,
   getLastHuntSummary,
   hasDedupeKey,
+  setCachedScreenings,
   setLastHuntSummary,
   upsertJobs,
 } from '../store.ts';
-import { fetchAllSources } from './fetcher.ts';
+import {
+  buildDedupeKey,
+  buildJobId,
+  fetchAllSources,
+  fetchManualJobPage,
+  safeHttpUrl,
+  stripHtml,
+} from './fetcher.ts';
 
-const MAX_NEW_JOBS_PER_HUNT = 12;
+export function buildScreeningFingerprint(job: Pick<RawJob, 'company' | 'title' | 'location' | 'description'>): string {
+  const normalized = [
+    job.company.toLowerCase().trim(),
+    job.title.toLowerCase().trim(),
+    job.location.toLowerCase().trim(),
+    job.description.slice(0, 1400).toLowerCase().replace(/\s+/g, ' ').trim(),
+  ].join('|');
+  return crypto.createHash('sha256').update(normalized).digest('hex').slice(0, 24);
+}
+
+const MAX_NEW_JOBS_PER_HUNT = 15;
 
 const SCREENING_SCHEMA = {
   type: 'object',
@@ -148,6 +176,10 @@ export async function runHunt(params: {
   greenhouseSlugs?: string;
   leverSlugs?: string;
   ashbySlugs?: string;
+  query?: string;
+  category?: JobCategory;
+  regionFocus?: RegionFocus;
+  forceRefresh?: boolean;
 }): Promise<HuntResponse> {
   const { jobs: fetchedJobs, sources, totalFetched } = await fetchAllSources(params);
   const unscreened = fetchedJobs.filter((job) => !hasDedupeKey(job.dedupeKey));
@@ -156,7 +188,34 @@ export async function runHunt(params: {
   let newlySaved: JobRecord[] = [];
 
   if (batch.length > 0) {
-    const screeningMap = await screenJobsWithGemini(batch);
+    const screeningMap = new Map<string, JobScreening>();
+    const uncachedJobs: RawJob[] = [];
+    const fingerprintsById = new Map<string, string>();
+
+    for (const raw of batch) {
+      const fp = buildScreeningFingerprint(raw);
+      fingerprintsById.set(raw.id, fp);
+      const cached = getCachedScreening(fp);
+      if (cached) {
+        screeningMap.set(raw.id, cached);
+      } else {
+        uncachedJobs.push(raw);
+      }
+    }
+
+    if (uncachedJobs.length > 0) {
+      const freshScreenings = await screenJobsWithGemini(uncachedJobs);
+      const cacheEntries: Array<{ fingerprint: string; screening: JobScreening }> = [];
+      for (const [id, screening] of freshScreenings) {
+        screeningMap.set(id, screening);
+        const fp = fingerprintsById.get(id);
+        if (fp) {
+          cacheEntries.push({ fingerprint: fp, screening });
+        }
+      }
+      setCachedScreenings(cacheEntries);
+    }
+
     const now = new Date().toISOString();
 
     newlySaved = batch.map((raw) => {
@@ -473,4 +532,267 @@ export async function runApplyPack(params: {
 
 export async function extractCvFromPdf(base64Data: string): Promise<string> {
   return extractTextWithGeminiDocument(base64Data, 'application/pdf');
+}
+
+const REGION_SEARCH_HINT: Record<RegionFocus, string> = {
+  nigeria_west_africa:
+    'Nigeria (Lagos, Abuja, remote in Nigeria) and West Africa, including Nigerian job boards (Jobberman, MyJobMag, HotNigerianJobs) and remote-friendly company career pages',
+  all_africa:
+    'Africa (Nigeria, Kenya, South Africa, Ghana, Egypt, Rwanda) and EMEA/Africa-friendly remote career pages',
+  africa_friendly_remote:
+    'Worldwide / Global Remote roles explicitly open to applicants from Africa / EMEA (no US-only or UK-only locks)',
+  worldwide: 'Worldwide remote and international open roles',
+};
+
+async function screenAndBuildRecords(rawJobs: RawJob[]): Promise<JobRecord[]> {
+  if (rawJobs.length === 0) return [];
+  const screeningMap = new Map<string, JobScreening>();
+  const uncached: RawJob[] = [];
+  const fpById = new Map<string, string>();
+
+  for (const raw of rawJobs) {
+    const fp = buildScreeningFingerprint(raw);
+    fpById.set(raw.id, fp);
+    const cached = getCachedScreening(fp);
+    if (cached) {
+      screeningMap.set(raw.id, cached);
+    } else {
+      uncached.push(raw);
+    }
+  }
+
+  if (uncached.length > 0) {
+    const fresh = await screenJobsWithGemini(uncached);
+    const cacheEntries: Array<{ fingerprint: string; screening: JobScreening }> = [];
+    for (const [id, screening] of fresh) {
+      screeningMap.set(id, screening);
+      const fp = fpById.get(id);
+      if (fp) cacheEntries.push({ fingerprint: fp, screening });
+    }
+    setCachedScreenings(cacheEntries);
+  }
+
+  const now = new Date().toISOString();
+  return rawJobs.map((raw) => {
+    const screening = screeningMap.get(raw.id);
+    if (!screening) {
+      return {
+        ...raw,
+        is_safe: true,
+        scam_reason: null,
+        work_mode: raw.location.toLowerCase().includes('remote') ? 'remote' : 'onsite',
+        eligibility_scope: raw.location.toLowerCase().includes('remote')
+          ? 'global_remote'
+          : 'local',
+        location_zone: raw.location !== 'Not specified' ? raw.location : null,
+        clean_summary: raw.description.slice(0, 220) || `${raw.title} at ${raw.company}.`,
+        screenedAt: now,
+        active: true,
+      };
+    }
+    return {
+      ...raw,
+      ...screening,
+      screenedAt: now,
+      active: true,
+    };
+  });
+}
+
+export async function runManualJob(params: {
+  url?: string;
+  title?: string;
+  company?: string;
+  location?: string;
+  description?: string;
+}): Promise<ManualJobResponse> {
+  const providedUrl = params.url?.trim() || '';
+  const providedDesc = params.description?.trim() || '';
+  let fetchedFromUrl = false;
+  let warning: string | undefined;
+
+  let resolvedUrl = safeHttpUrl(providedUrl) || '';
+  let resolvedTitle = params.title?.trim() || '';
+  let resolvedCompany = params.company?.trim() || '';
+  let resolvedDescription = providedDesc;
+  const resolvedLocation = params.location?.trim() || 'Not specified';
+
+  if (providedUrl && providedDesc.length < 40) {
+    try {
+      const page = await fetchManualJobPage(providedUrl);
+      resolvedUrl = page.url;
+      resolvedTitle = resolvedTitle || page.title;
+      resolvedCompany = resolvedCompany || page.company;
+      resolvedDescription = providedDesc
+        ? `${providedDesc}\n\n${page.description}`
+        : page.description;
+      fetchedFromUrl = true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to fetch that URL.';
+      if (providedDesc.length < 40) {
+        throw new Error(msg);
+      }
+      warning = msg;
+    }
+  }
+
+  if (!resolvedUrl && providedUrl) {
+    throw new Error('Please enter a valid http:// or https:// URL.');
+  }
+  if (resolvedDescription.length < 40) {
+    throw new Error('Please paste at least 40 characters of the job description text.');
+  }
+
+  const finalTitle = stripHtml(resolvedTitle || 'Manual Job Listing', 180);
+  const finalCompany = stripHtml(resolvedCompany || 'Employer', 120);
+  const finalLocation = stripHtml(resolvedLocation, 140);
+  const dedupeKey = buildDedupeKey(finalCompany, finalTitle, finalLocation);
+
+  const raw: RawJob = {
+    id: buildJobId(dedupeKey),
+    dedupeKey,
+    source: 'manual',
+    company: finalCompany,
+    title: finalTitle,
+    location: finalLocation,
+    url: resolvedUrl || '',
+    description: stripHtml(resolvedDescription, 4000),
+    publishedAt: new Date().toISOString(),
+    compensation: null,
+  };
+
+  if (!raw.url) {
+    // Keep empty string when user pasted text with no URL (never store bogus example.com)
+    raw.url = '';
+  }
+
+  const [record] = await screenAndBuildRecords([raw]);
+  if (!record) {
+    throw new Error('Unable to screen manual job listing.');
+  }
+  upsertJobs([record]);
+  return { job: record, fetchedFromUrl, warning };
+}
+
+export async function runWebSearch(params: {
+  query: string;
+  regionFocus: RegionFocus;
+  category?: JobCategory;
+}): Promise<WebSearchResponse> {
+  const regionHint = REGION_SEARCH_HINT[params.regionFocus];
+  const categoryLine =
+    params.category && params.category !== 'all' ? `Category focus: ${params.category}\n` : '';
+
+  const grounded = await searchWebWithGemini({
+    systemInstruction:
+      'You are Scout Job Discovery Researcher. Use Google Search to find up to 8 REAL, CURRENTLY OPEN job postings matching the query and region. ' +
+      'Prefer direct employer application links and reputable job boards (Jobberman, MyJobMag, HotNigerianJobs, Greenhouse, Lever, Ashby, Workable, Remotive, LinkedIn public jobs). ' +
+      'Never invent URLs. Return a plain concise list in this exact pipe format per line:\n' +
+      'TITLE | COMPANY | LOCATION | URL | ONE_SENTENCE_SUMMARY\n' +
+      'Only include lines with verified real links from your search results.',
+    input:
+      `Search Query: ${params.query}\n` +
+      categoryLine +
+      `Region Focus: ${regionHint}\n\n` +
+      'Find current open roles and output them one per line in the format TITLE | COMPANY | LOCATION | URL | ONE_SENTENCE_SUMMARY.',
+  });
+
+  const citationUrls = new Set(
+    grounded.citations.map((c) => safeHttpUrl(c.url)).filter((u): u is string => Boolean(u))
+  );
+
+  const candidates: RawJob[] = [];
+  const seenKeys = new Set<string>();
+
+  for (const rawLine of grounded.text.split('\n')) {
+    const line = rawLine.replace(/^[-*\d.)\s]+/, '').trim();
+    const parts = line.split('|').map((p) => p.trim());
+    if (parts.length < 4) continue;
+    const [titleRaw, companyRaw, locationRaw, urlRaw, summaryRaw = ''] = parts;
+    const safeUrl = safeHttpUrl(urlRaw);
+    if (!safeUrl) continue;
+    // Prefer URLs directly returned by grounding annotations if any citations exist
+    if (citationUrls.size > 0 && !citationUrls.has(safeUrl)) {
+      const hostMatch = Array.from(citationUrls).find((cu) => {
+        try {
+          return new URL(cu).hostname === new URL(safeUrl).hostname;
+        } catch {
+          return false;
+        }
+      });
+      if (!hostMatch) continue;
+    }
+    const title = stripHtml(titleRaw, 180);
+    const company = stripHtml(companyRaw, 120) || 'Employer';
+    const location = stripHtml(locationRaw, 140) || 'Check listing';
+    if (!title) continue;
+    const dedupeKey = buildDedupeKey(company, title, location);
+    if (seenKeys.has(dedupeKey)) continue;
+    seenKeys.add(dedupeKey);
+    candidates.push({
+      id: buildJobId(dedupeKey),
+      dedupeKey,
+      source: 'web_search',
+      company,
+      title,
+      location,
+      url: safeUrl,
+      description: stripHtml(
+        summaryRaw || `${title} at ${company} (${location}). Open listing link for full details.`,
+        2400
+      ),
+      publishedAt: new Date().toISOString(),
+      compensation: null,
+    });
+    if (candidates.length >= 8) break;
+  }
+
+  // Fallback directly to grounded url_citation links if Gemini formatted them in prose instead of pipes
+  if (candidates.length === 0 && grounded.citations.length > 0) {
+    for (const cit of grounded.citations.slice(0, 6)) {
+      const safeUrl = safeHttpUrl(cit.url);
+      if (!safeUrl) continue;
+      let host = 'Web Source';
+      try {
+        host = new URL(safeUrl).hostname.replace(/^www\./, '');
+      } catch {
+        // Keep fallback
+      }
+      const title = stripHtml(cit.title || `${params.query} Role`, 180);
+      const dedupeKey = buildDedupeKey(host, title, params.regionFocus);
+      if (seenKeys.has(dedupeKey)) continue;
+      seenKeys.add(dedupeKey);
+      candidates.push({
+        id: buildJobId(dedupeKey),
+        dedupeKey,
+        source: 'web_search',
+        company: host,
+        title,
+        location: params.regionFocus === 'nigeria_west_africa' ? 'Nigeria / West Africa' : 'Africa / Remote',
+        url: safeUrl,
+        description: `Discovered via web search for "${params.query}". Open the original posting link to verify full requirements and deadline.`,
+        publishedAt: new Date().toISOString(),
+        compensation: null,
+      });
+    }
+  }
+
+  const unscreened = candidates.filter((c) => !hasDedupeKey(c.dedupeKey));
+  const savedRecords = await screenAndBuildRecords(unscreened);
+  if (savedRecords.length > 0) {
+    upsertJobs(savedRecords);
+  }
+
+  return {
+    jobs: savedRecords,
+    sources: grounded.citations.filter((c) => Boolean(safeHttpUrl(c.url))).slice(0, 10),
+    addedCount: savedRecords.length,
+    query: params.query,
+    note:
+      savedRecords.length === 0 && candidates.length > 0
+        ? 'All discovered roles were already in your job pool.'
+        : savedRecords.length === 0
+          ? 'No fresh verified job links found for that search. Try broadening your keyword or pasting a job URL manually.'
+          : undefined,
+  };
 }

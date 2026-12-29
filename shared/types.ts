@@ -1,4 +1,32 @@
-export type JobSource = 'greenhouse' | 'lever' | 'ashby' | 'remotive' | 'weworkremotely';
+export type JobSource =
+  | 'greenhouse'
+  | 'lever'
+  | 'ashby'
+  | 'remotive'
+  | 'weworkremotely'
+  | 'jobicy'
+  | 'remoteok'
+  | 'arbeitnow'
+  | 'manual'
+  | 'web_search';
+
+export type RegionFocus =
+  | 'nigeria_west_africa'
+  | 'all_africa'
+  | 'africa_friendly_remote'
+  | 'worldwide';
+
+export type JobCategory =
+  | 'all'
+  | 'software-dev'
+  | 'design'
+  | 'writing'
+  | 'customer-support'
+  | 'marketing'
+  | 'sales'
+  | 'product'
+  | 'data'
+  | 'ops';
 
 export type WorkMode = 'remote' | 'hybrid' | 'onsite';
 
@@ -61,6 +89,25 @@ export interface HuntSummary {
 export interface HuntResponse {
   summary: HuntSummary;
   jobs: JobRecord[];
+}
+
+export interface ManualJobResponse {
+  job: JobRecord;
+  fetchedFromUrl: boolean;
+  warning?: string;
+}
+
+export interface WebSearchCitation {
+  url: string;
+  title?: string;
+}
+
+export interface WebSearchResponse {
+  jobs: JobRecord[];
+  sources: WebSearchCitation[];
+  addedCount: number;
+  query: string;
+  note?: string;
 }
 
 export interface JobsPoolResponse {

@@ -1,5 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import type { HuntResponse, HuntSummary, JobRecord, JobsPoolResponse } from '../shared/types.ts';
+import type {
+  HuntResponse,
+  HuntSummary,
+  JobCategory,
+  JobRecord,
+  JobsPoolResponse,
+  RegionFocus,
+} from '../shared/types.ts';
 import { JobPoolPanel } from './components/JobPoolPanel.tsx';
 import { ScoutLogo } from './components/ScoutLogo.tsx';
 import { TelegramSimulator } from './components/TelegramSimulator.tsx';
@@ -10,13 +17,20 @@ export default function App() {
   const [summary, setSummary] = useState<HuntSummary | null>(null);
   const [telegramConfigured, setTelegramConfigured] = useState(false);
 
-  const [greenhouseSlugs, setGreenhouseSlugs] = useState('paystack,flutterwave,monzo');
+  const [greenhouseSlugs, setGreenhouseSlugs] = useState('monzo');
   const [leverSlugs, setLeverSlugs] = useState('unlimit');
   const [ashbySlugs, setAshbySlugs] = useState('linear');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [category, setCategory] = useState<JobCategory>('all');
+  const [regionFocus, setRegionFocus] = useState<RegionFocus>('nigeria_west_africa');
 
   const [hunting, setHunting] = useState(false);
   const [huntError, setHuntError] = useState<string | null>(null);
   const [webhookOpen, setWebhookOpen] = useState(false);
+  const [externalJobRequest, setExternalJobRequest] = useState<{
+    job: JobRecord;
+    requestId: number;
+  } | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -50,6 +64,9 @@ export default function App() {
           greenhouseSlugs,
           leverSlugs,
           ashbySlugs,
+          query: searchQuery.trim() || undefined,
+          category,
+          regionFocus,
         }),
       });
       const data = (await res.json()) as HuntResponse & { error?: string };
@@ -65,7 +82,33 @@ export default function App() {
     } finally {
       setHunting(false);
     }
-  }, [hunting, greenhouseSlugs, leverSlugs, ashbySlugs]);
+  }, [hunting, greenhouseSlugs, leverSlugs, ashbySlugs, searchQuery, category, regionFocus]);
+
+  const handleMergeJobs = useCallback((incoming: JobRecord[]) => {
+    if (incoming.length === 0) return;
+    setJobs((prev) => {
+      const map = new Map<string, JobRecord>();
+      for (const j of incoming) map.set(j.id, j);
+      for (const j of prev) {
+        if (!map.has(j.id)) map.set(j.id, j);
+      }
+      return Array.from(map.values());
+    });
+  }, []);
+
+  const handleJobAdded = useCallback(
+    (job: JobRecord) => {
+      handleMergeJobs([job]);
+    },
+    [handleMergeJobs]
+  );
+
+  const handlePreparePackForJob = useCallback((job: JobRecord) => {
+    setExternalJobRequest({ job, requestId: Date.now() });
+    if (window.innerWidth < 1024) {
+      document.getElementById('telegram-simulator')?.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, []);
 
   const verifiedJobCount = useMemo(
     () => jobs.filter((job) => job.active && job.is_safe).length,
@@ -142,10 +185,19 @@ export default function App() {
               greenhouseSlugs={greenhouseSlugs}
               leverSlugs={leverSlugs}
               ashbySlugs={ashbySlugs}
+              searchQuery={searchQuery}
+              category={category}
+              regionFocus={regionFocus}
               onChangeGreenhouse={setGreenhouseSlugs}
               onChangeLever={setLeverSlugs}
               onChangeAshby={setAshbySlugs}
+              onChangeSearchQuery={setSearchQuery}
+              onChangeCategory={setCategory}
+              onChangeRegionFocus={setRegionFocus}
               onHunt={handleHunt}
+              onJobAdded={handleJobAdded}
+              onJobsMerged={handleMergeJobs}
+              onPreparePackForJob={handlePreparePackForJob}
             />
           </div>
 
@@ -153,6 +205,7 @@ export default function App() {
             <TelegramSimulator
               verifiedJobCount={verifiedJobCount}
               onRequestHunt={handleHunt}
+              externalJobRequest={externalJobRequest}
             />
           </div>
         </div>

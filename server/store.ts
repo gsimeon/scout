@@ -3,6 +3,7 @@ import path from 'node:path';
 import type {
   HuntSummary,
   JobRecord,
+  JobScreening,
   MatchItem,
   WorkModePreference,
 } from '../shared/types.ts';
@@ -20,6 +21,12 @@ export interface TelegramSession {
 }
 
 export interface LatestApplyPack {
+  id?: string;
+  jobId?: string;
+  chatId?: string;
+  source?: 'telegram' | 'web' | 'extension';
+  status?: 'ready' | 'applied';
+  appliedAt?: string;
   jobTitle: string;
   company: string;
   jobUrl: string;
@@ -27,12 +34,23 @@ export interface LatestApplyPack {
   createdAt: string;
 }
 
+export interface CachedScreeningEntry {
+  screening: JobScreening;
+  cachedAt: string;
+}
+
 interface StoreShape {
   jobs: Record<string, JobRecord>;
   lastHuntSummary: HuntSummary | null;
   telegramSessions: Record<string, TelegramSession>;
   latestApplyPack: LatestApplyPack | null;
+  applyPackQueue: LatestApplyPack[];
+  screeningCache: Record<string, CachedScreeningEntry>;
 }
+
+const DEFAULT_SCREENING_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const MAX_SCREENING_CACHE_ENTRIES = 500;
+const MAX_APPLY_PACK_QUEUE = 15;
 
 const DATA_DIR = process.env.VERCEL
   ? path.resolve('/tmp', 'scout-data')
@@ -56,6 +74,8 @@ function createEmptyStore(): StoreShape {
     lastHuntSummary: null,
     telegramSessions: {},
     latestApplyPack: null,
+    applyPackQueue: [],
+    screeningCache: {},
   };
 }
 
@@ -74,6 +94,11 @@ function loadStore(): StoreShape {
             ? parsed.telegramSessions
             : {},
         latestApplyPack: parsed.latestApplyPack ?? null,
+        applyPackQueue: Array.isArray(parsed.applyPackQueue) ? parsed.applyPackQueue : [],
+        screeningCache:
+          parsed.screeningCache && typeof parsed.screeningCache === 'object'
+            ? parsed.screeningCache
+            : {},
       };
       return state;
     }
@@ -203,7 +228,107 @@ export function getLatestApplyPack(): LatestApplyPack | null {
 }
 
 export function setLatestApplyPack(entry: LatestApplyPack): void {
+  recordApplyPack(entry);
+}
+
+export function recordApplyPack(entry: LatestApplyPack): LatestApplyPack {
   const store = loadStore();
-  store.latestApplyPack = entry;
+  const normalized: LatestApplyPack = {
+    ...entry,
+    id: entry.id || `pack_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+    status: entry.status ?? 'ready',
+    createdAt: entry.createdAt || new Date().toISOString(),
+  };
+  store.latestApplyPack = normalized;
+  const deduped = store.applyPackQueue.filter(
+    (item) =>
+      item.id !== normalized.id &&
+      !(
+        item.jobTitle === normalized.jobTitle &&
+        item.company === normalized.company &&
+        item.jobUrl === normalized.jobUrl
+      )
+  );
+  store.applyPackQueue = [normalized, ...deduped].slice(0, MAX_APPLY_PACK_QUEUE);
+  persistStore(store);
+  return normalized;
+}
+
+export function getApplyPackQueue(): LatestApplyPack[] {
+  const store = loadStore();
+  if (store.applyPackQueue.length > 0) return store.applyPackQueue;
+  return store.latestApplyPack ? [store.latestApplyPack] : [];
+}
+
+export function getApplyPackById(id: string): LatestApplyPack | undefined {
+  const store = loadStore();
+  return (
+    store.applyPackQueue.find((item) => item.id === id) ??
+    (store.latestApplyPack?.id === id ? store.latestApplyPack : undefined)
+  );
+}
+
+export function markApplyPackApplied(id?: string): LatestApplyPack | null {
+  const store = loadStore();
+  const now = new Date().toISOString();
+  let updated: LatestApplyPack | null = null;
+
+  const targetId = id || store.latestApplyPack?.id;
+  if (!targetId) return null;
+
+  store.applyPackQueue = store.applyPackQueue.map((item) => {
+    if (item.id === targetId) {
+      updated = { ...item, status: 'applied', appliedAt: now };
+      return updated;
+    }
+    return item;
+  });
+
+  if (store.latestApplyPack?.id === targetId) {
+    updated = { ...store.latestApplyPack, status: 'applied', appliedAt: now };
+    store.latestApplyPack = updated;
+  }
+
+  if (updated) {
+    persistStore(store);
+  }
+  return updated;
+}
+
+export function getCachedScreening(
+  fingerprint: string,
+  ttlMs: number = DEFAULT_SCREENING_CACHE_TTL_MS
+): JobScreening | null {
+  const store = loadStore();
+  const entry = store.screeningCache[fingerprint];
+  if (!entry) return null;
+  const ageMs = Date.now() - (Date.parse(entry.cachedAt) || 0);
+  if (ageMs < 0 || ageMs > ttlMs) {
+    delete store.screeningCache[fingerprint];
+    return null;
+  }
+  return entry.screening;
+}
+
+export function setCachedScreenings(entries: Array<{ fingerprint: string; screening: JobScreening }>): void {
+  if (entries.length === 0) return;
+  const store = loadStore();
+  const now = new Date().toISOString();
+  for (const { fingerprint, screening } of entries) {
+    store.screeningCache[fingerprint] = { screening, cachedAt: now };
+  }
+  const keys = Object.keys(store.screeningCache);
+  if (keys.length > MAX_SCREENING_CACHE_ENTRIES) {
+    const sorted = keys.sort(
+      (a, b) =>
+        (Date.parse(store.screeningCache[a]?.cachedAt ?? '') || 0) -
+        (Date.parse(store.screeningCache[b]?.cachedAt ?? '') || 0)
+    );
+    const removeCount = keys.length - MAX_SCREENING_CACHE_ENTRIES;
+    for (let i = 0; i < removeCount; i++) {
+      const k = sorted[i];
+      if (k) delete store.screeningCache[k];
+    }
+  }
   persistStore(store);
 }

@@ -137,3 +137,47 @@ export async function extractTextWithGeminiDocument(base64Data: string, mimeType
     throw formatGeminiError(err);
   }
 }
+
+export async function searchWebWithGemini(options: {
+  systemInstruction: string;
+  input: string;
+}): Promise<{ text: string; citations: Array<{ url: string; title?: string }> }> {
+  const ai = getGeminiClient();
+  try {
+    const interaction = await ai.interactions.create({
+      model: 'gemini-helium',
+      input: options.input,
+      system_instruction: options.systemInstruction,
+      tools: [{ type: 'google_search' }],
+      generation_config: {
+        thinking_level: 'low',
+      },
+      store: false,
+    });
+
+    const citationsByUrl = new Map<string, { url: string; title?: string }>();
+    for (const step of interaction.steps ?? []) {
+      if (step.type === 'model_output') {
+        for (const block of step.content ?? []) {
+          if (block.type === 'text') {
+            for (const ann of block.annotations ?? []) {
+              if (ann.type === 'url_citation' && ann.url && !citationsByUrl.has(ann.url)) {
+                citationsByUrl.set(ann.url, {
+                  url: ann.url,
+                  title: ann.title,
+                });
+              }
+            }
+          }
+        }
+      }
+    }
+
+    return {
+      text: interaction.output_text?.trim() ?? '',
+      citations: Array.from(citationsByUrl.values()),
+    };
+  } catch (err) {
+    throw formatGeminiError(err);
+  }
+}

@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Scout Auto-Fill Co-Pilot",
-  "version": "1.0.0",
-  "description": "Connects your real browser to Scout's /api/apply-pack endpoint to tailor answers and fill job application forms safely without auto-submitting.",
+  "version": "1.1.0",
+  "description": "Bridges Telegram and Scout to your real browser to sync prepared packs, fill standard and custom Q&A fields, and confirm applications without auto-submitting.",
   "permissions": [
     "activeTab",
     "scripting",
