@@ -1,0 +1,63 @@
+name: Verify & Deploy to Vercel
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Test, Typecheck & Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Run automated tests
+        run: npm test
+
+      - name: Run TypeScript check
+        run: npm run lint
+
+      - name: Run Vercel production build
+        run: npm run vercel-build
+
+  trigger-vercel:
+    name: Trigger Vercel Deploy Hook
+    needs: verify
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger Vercel Deploy Hook (if configured)
+        env:
+          VERCEL_DEPLOY_HOOK_URL: ${{ secrets.VERCEL_DEPLOY_HOOK_URL }}
+        run: |
+          if [ -z "$VERCEL_DEPLOY_HOOK_URL" ]; then
+            echo "VERCEL_DEPLOY_HOOK_URL secret is not set. Relying on Vercel's built-in Git integration for automatic deployments."
+            exit 0
+          fi
+          case "$VERCEL_DEPLOY_HOOK_URL" in
+            https://api.vercel.com/v1/integrations/deploy/*)
+              curl --fail --silent --show-error -X POST "$VERCEL_DEPLOY_HOOK_URL"
+              echo ""
+              echo "Vercel production deployment triggered successfully."
+              ;;
+            *)
+              echo "VERCEL_DEPLOY_HOOK_URL must start with https://api.vercel.com/v1/integrations/deploy/"
+              exit 1
+              ;;
+          esac
