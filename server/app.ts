@@ -183,7 +183,7 @@ export function createApiApp(): Express {
       return;
     }
     if (action === 'start') {
-      const status = await startTelegramPolling();
+      const status = await startTelegramPolling({ force: true });
       res.json({ polling: status });
       return;
     }

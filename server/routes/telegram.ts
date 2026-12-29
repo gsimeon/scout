@@ -545,7 +545,12 @@ export async function processTelegramUpdate(update: TelegramUpdate): Promise<voi
       updateTelegramSession(chatId, { pendingApplyJobId: null, pendingGapQuestion: null });
       await sendText(
         chatId,
-        'That job is no longer in memory (the preview server may have restarted). Send /hunt to refresh jobs, then /matches.'
+        'That job is no longer in memory (the server may have restarted or switched serverless instances). Send /hunt to refresh jobs, then /matches.'
+      );
+    } else if (!session.cvText.trim()) {
+      await sendText(
+        chatId,
+        'I lost your saved CV after a server restart. Please upload your .pdf/.txt CV (or paste it here), then reply again to draft your Auto-Fill Kit.'
       );
     } else {
       await sendText(
@@ -615,6 +620,14 @@ export async function handleTelegramWebhook(req: Request, res: Response): Promis
   } catch (err) {
     const safeMsg = sanitizeErrorMessage(err);
     console.error('Telegram webhook error:', safeMsg);
+    const chatId =
+      update.message?.chat?.id ?? update.callback_query?.message?.chat?.id;
+    if (chatId) {
+      await sendText(
+        String(chatId),
+        `Sorry, something went wrong while handling that request: ${safeMsg}\n\nTry again in a moment (or send /hunt if the server recently restarted).`
+      ).catch(() => {});
+    }
     // Always return 200 to prevent Telegram retry storms while surfacing error safely in JSON
     res.status(200).json({ ok: false, error: safeMsg });
   }
@@ -633,7 +646,9 @@ export function stopTelegramPolling(): TelegramPollingStatus {
   return getTelegramPollingStatus();
 }
 
-export async function startTelegramPolling(): Promise<TelegramPollingStatus> {
+export async function startTelegramPolling(options?: {
+  force?: boolean;
+}): Promise<TelegramPollingStatus> {
   if (process.env.VERCEL) {
     pollingState.running = false;
     pollingState.lastError =
@@ -650,6 +665,30 @@ export async function startTelegramPolling(): Promise<TelegramPollingStatus> {
     return getTelegramPollingStatus();
   }
 
+  // Prevent preview auto-start from silently deleting a live external webhook (e.g. Vercel)
+  if (!options?.force) {
+    try {
+      const infoRes = (await telegramApiCall('getWebhookInfo', {})) as {
+        ok?: boolean;
+        result?: { url?: string };
+      } | null;
+      const existingUrl = infoRes?.result?.url?.trim() || '';
+      if (existingUrl) {
+        let host = existingUrl;
+        try {
+          host = new URL(existingUrl).host;
+        } catch {
+          // Keep raw fallback
+        }
+        pollingState.running = false;
+        pollingState.lastError = `Active webhook detected at ${host}. Preview auto-polling skipped so it does not overwrite your live webhook.`;
+        return getTelegramPollingStatus();
+      }
+    } catch {
+      // Proceed cautiously if webhook info lookup fails transiently
+    }
+  }
+
   pollingState.running = true;
   pollingState.startedAt = new Date().toISOString();
   pollingState.lastError = null;
@@ -659,7 +698,7 @@ export async function startTelegramPolling(): Promise<TelegramPollingStatus> {
   // Run loop in background without blocking the HTTP response
   void (async () => {
     try {
-      // Remove any unreachable webhook so Telegram permits getUpdates without 409 Conflict
+      // Remove any stale webhook only when no active webhook existed or user forced polling
       await telegramApiCall('deleteWebhook', { drop_pending_updates: false }).catch((err) => {
         pollingState.lastError = sanitizeErrorMessage(err);
       });
@@ -702,6 +741,14 @@ export async function startTelegramPolling(): Promise<TelegramPollingStatus> {
               const safeProcErr = sanitizeErrorMessage(procErr);
               pollingState.lastError = safeProcErr;
               console.error('Telegram polling update error:', safeProcErr);
+              const chatId =
+                update.message?.chat?.id ?? update.callback_query?.message?.chat?.id;
+              if (chatId) {
+                await sendText(
+                  String(chatId),
+                  `Sorry, something went wrong while handling that request: ${safeProcErr}\n\nTry again in a moment (or send /hunt if the server recently restarted).`
+                ).catch(() => {});
+              }
             }
           }
         } catch (err) {
