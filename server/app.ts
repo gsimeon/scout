@@ -152,9 +152,10 @@ export function createApiApp(): Express {
     });
   });
 
-  app.get('/api/jobs', requireAuthenticatedUser, (_req, res) => {
-    const jobs = getAllJobs();
-    const summary = getLastHuntSummary();
+  app.get('/api/jobs', requireAuthenticatedUser, (req, res) => {
+    const ownerId = req.user!.uid;
+    const jobs = getAllJobs(ownerId);
+    const summary = getLastHuntSummary(ownerId);
     res.json({
       jobs,
       summary,
@@ -169,7 +170,7 @@ export function createApiApp(): Express {
       return;
     }
     try {
-      const result = await runHunt(parsed.data);
+      const result = await runHunt({ ...parsed.data, ownerId: req.user!.uid });
       res.json(result);
     } catch (err) {
       console.error('/api/hunt error:', err instanceof Error ? err.message : err);
@@ -187,7 +188,7 @@ export function createApiApp(): Express {
       return;
     }
     try {
-      const result = await runManualJob(parsed.data);
+      const result = await runManualJob({ ...parsed.data, ownerId: req.user!.uid });
       res.json(result);
     } catch (err) {
       console.error('/api/hunt/manual error:', err instanceof Error ? err.message : err);
@@ -205,7 +206,7 @@ export function createApiApp(): Express {
       return;
     }
     try {
-      const result = await runWebSearch(parsed.data);
+      const result = await runWebSearch({ ...parsed.data, ownerId: req.user!.uid });
       res.json(result);
     } catch (err) {
       console.error('/api/hunt/web-search error:', err instanceof Error ? err.message : err);
@@ -223,7 +224,7 @@ export function createApiApp(): Express {
       return;
     }
     try {
-      const result = await runMatch(parsed.data);
+      const result = await runMatch({ ...parsed.data, ownerId: req.user!.uid });
       res.json(result);
     } catch (err) {
       console.error('/api/match error:', err instanceof Error ? err.message : err);
@@ -243,6 +244,7 @@ export function createApiApp(): Express {
       const result = await runApplyPack(parsed.data);
       const isExtensionOrigin = Boolean(req.header('origin')?.startsWith('chrome-extension://'));
       const saved = recordApplyPack({
+        ownerId: req.user!.uid,
         source: isExtensionOrigin ? 'extension' : 'web',
         status: 'ready',
         jobTitle: parsed.data.job.title,
@@ -266,9 +268,9 @@ export function createApiApp(): Express {
       res.status(400).json({ error: 'Invalid pack confirmation payload.' });
       return;
     }
-    const updated = markApplyPackApplied(parsed.data.packId);
+    const updated = markApplyPackApplied(parsed.data.packId, req.user!.uid);
     if (!updated) {
-      res.status(404).json({ error: 'No matching apply pack found in memory.' });
+      res.status(404).json({ error: 'No matching apply pack found for your account.' });
       return;
     }
     let telegramNotified = false;
@@ -286,8 +288,8 @@ export function createApiApp(): Express {
     res.json({ pack: updated, telegramNotified });
   };
 
-  app.get('/api/packs', requireAuthenticatedUser, (_req, res) => {
-    res.json({ queue: getApplyPackQueue() });
+  app.get('/api/packs', requireAuthenticatedUser, (req, res) => {
+    res.json({ queue: getApplyPackQueue(req.user!.uid) });
   });
   app.post('/api/packs/mark-applied', requireAuthenticatedUser, handleMarkApplied);
 

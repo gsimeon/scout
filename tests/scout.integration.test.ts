@@ -110,7 +110,7 @@ describe('Scout core services integration', () => {
         ],
       });
 
-      const firstHunt = await runHunt({});
+      const firstHunt = await runHunt({ ownerId: 'test_user' });
       expect(generateStructuredJson).toHaveBeenCalledTimes(1);
       expect(firstHunt.summary.newScreened).toBe(1);
       expect(firstHunt.summary.safeVerified).toBe(1);
@@ -118,7 +118,7 @@ describe('Scout core services integration', () => {
 
       // Re-run with an empty job pool but identical job content — screening cache should avoid Gemini call
       mockState.jobs.clear();
-      const secondHunt = await runHunt({});
+      const secondHunt = await runHunt({ ownerId: 'test_user' });
       expect(generateStructuredJson).toHaveBeenCalledTimes(1);
       expect(secondHunt.summary.newScreened).toBe(1);
       expect(secondHunt.jobs[0]?.clean_summary).toBe(
@@ -141,7 +141,7 @@ describe('Scout core services integration', () => {
         active: true,
       });
 
-      const hunt = await runHunt({});
+      const hunt = await runHunt({ ownerId: 'test_user' });
       expect(generateStructuredJson).not.toHaveBeenCalled();
       expect(hunt.summary.newScreened).toBe(0);
       expect(hunt.summary.totalInPool).toBe(1);
@@ -214,6 +214,7 @@ describe('Scout core services integration', () => {
       });
 
       const result = await runMatch({
+        ownerId: 'test_user',
         cvText: 'Experienced TypeScript and Node.js backend engineer with platform leadership.',
         workModePreference: 'remote',
         rejectionReasons: ['Wrong Level (Intern)'],
@@ -231,6 +232,7 @@ describe('Scout core services integration', () => {
 
     it('returns empty matches without calling Gemini when pool is empty', async () => {
       const result = await runMatch({
+        ownerId: 'test_user',
         cvText: 'Experienced engineer with full-stack TypeScript background and cloud ops.',
         workModePreference: 'remote',
         rejectionReasons: [],

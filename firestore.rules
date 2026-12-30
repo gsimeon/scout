@@ -262,7 +262,7 @@ service cloud.firestore {
 
       match /applications/{applicationId} {
         allow get: if isValidId(userId) && isValidId(applicationId) && (isOwner(userId) || isAdmin());
-        allow list: if (isOwner(userId) || isAdmin()) && resource.data.ownerId == userId;
+        allow list: if isOwner(userId) || isAdmin();
         allow create: if isValidId(userId)
           && isValidId(applicationId)
           && isVerifiedUser()
@@ -296,7 +296,7 @@ service cloud.firestore {
 
       match /savedJobs/{jobId} {
         allow get: if isValidId(userId) && isValidId(jobId) && (isOwner(userId) || isAdmin());
-        allow list: if (isOwner(userId) || isAdmin()) && resource.data.ownerId == userId;
+        allow list: if isOwner(userId) || isAdmin();
         allow create: if isValidId(userId)
           && isValidId(jobId)
           && isVerifiedUser()

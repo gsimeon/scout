@@ -178,6 +178,7 @@ async function screenJobsWithGemini(jobs: RawJob[]): Promise<Map<string, JobScre
 }
 
 export async function runHunt(params: {
+  ownerId: string;
   greenhouseSlugs?: string;
   leverSlugs?: string;
   ashbySlugs?: string;
@@ -186,8 +187,9 @@ export async function runHunt(params: {
   regionFocus?: RegionFocus;
   forceRefresh?: boolean;
 }): Promise<HuntResponse> {
+  const { ownerId } = params;
   const { jobs: fetchedJobs, sources, totalFetched } = await fetchAllSources(params);
-  const unscreened = fetchedJobs.filter((job) => !hasDedupeKey(job.dedupeKey));
+  const unscreened = fetchedJobs.filter((job) => !hasDedupeKey(job.dedupeKey, ownerId));
   const batch = unscreened.slice(0, MAX_NEW_JOBS_PER_HUNT);
 
   let newlySaved: JobRecord[] = [];
@@ -250,14 +252,14 @@ export async function runHunt(params: {
       };
     });
 
-    upsertJobs(newlySaved);
+    upsertJobs(newlySaved, ownerId);
   }
 
-  const allJobs = getAllJobs();
+  const allJobs = getAllJobs(ownerId);
   const poolStats = computePoolStats(allJobs);
 
   const summary = {
-    totalFetched: totalFetched || (getLastHuntSummary()?.totalFetched ?? allJobs.length),
+    totalFetched: totalFetched || (getLastHuntSummary(ownerId)?.totalFetched ?? allJobs.length),
     newScreened: newlySaved.length,
     safeVerified: poolStats.safeVerified,
     flaggedOrRestricted: poolStats.flaggedOrRestricted,
@@ -268,7 +270,7 @@ export async function runHunt(params: {
     lastHuntAt: new Date().toISOString(),
   };
 
-  setLastHuntSummary(summary);
+  setLastHuntSummary(summary, ownerId);
   return { summary, jobs: allJobs };
 }
 
@@ -307,12 +309,13 @@ const MATCH_SCHEMA = {
 };
 
 export async function runMatch(params: {
+  ownerId: string;
   cvText: string;
   workModePreference: WorkModePreference;
   rejectionReasons: string[];
   includeRestricted?: boolean;
 }): Promise<MatchResponse> {
-  const allJobs = getAllJobs();
+  const allJobs = getAllJobs(params.ownerId);
   const safeActive = allJobs.filter(
     (job) => job.active && job.is_safe && job.verification_status !== 'unverified_flagged'
   );
@@ -611,6 +614,7 @@ async function screenAndBuildRecords(rawJobs: RawJob[]): Promise<JobRecord[]> {
 }
 
 export async function runManualJob(params: {
+  ownerId: string;
   url?: string;
   title?: string;
   company?: string;
@@ -681,11 +685,12 @@ export async function runManualJob(params: {
   if (!record) {
     throw new Error('Unable to screen manual job listing.');
   }
-  upsertJobs([record]);
+  upsertJobs([record], params.ownerId);
   return { job: record, fetchedFromUrl, warning };
 }
 
 export async function runWebSearch(params: {
+  ownerId: string;
   query: string;
   regionFocus: RegionFocus;
   category?: JobCategory;
@@ -788,10 +793,10 @@ export async function runWebSearch(params: {
     }
   }
 
-  const unscreened = candidates.filter((c) => !hasDedupeKey(c.dedupeKey));
+  const unscreened = candidates.filter((c) => !hasDedupeKey(c.dedupeKey, params.ownerId));
   const savedRecords = await screenAndBuildRecords(unscreened);
   if (savedRecords.length > 0) {
-    upsertJobs(savedRecords);
+    upsertJobs(savedRecords, params.ownerId);
   }
 
   return {

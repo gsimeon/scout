@@ -32,13 +32,13 @@ describe('firestore.rules static security invariants', () => {
     expect(rulesText).toContain("data.role == 'user'");
   });
 
-  it('guards list queries with ownerId == userId and avoids isValidId on list', () => {
+  it('guards list queries with owner scoping and avoids isValidId on list', () => {
     const listLines = rulesText.split('\n').filter((line) => line.includes('allow list:'));
     expect(listLines.length).toBeGreaterThanOrEqual(4);
     for (const line of listLines) {
       expect(line).not.toContain('isValidId(');
       if (!line.includes('if false;')) {
-        expect(line).toContain('resource.data.ownerId == userId');
+        expect(line).toContain('isOwner(userId)');
       }
     }
   });

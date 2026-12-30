@@ -27,6 +27,7 @@ Scout is a full-stack React 19, Vite, Express, TypeScript, Firebase, and Gemini 
   - `src/components/ErrorBoundary.tsx` — React error boundary with structured Firestore error formatting.
 - **Backend:** Express + TypeScript (`server/`)
   - `server/auth.ts` — `requireAuthenticatedUser` middleware validating Firebase ID tokens via `firebase-admin/auth` `verifyIdToken(token)` (no IAM required, no `checkRevoked`) or explicitly configured `SCOUT_ACCESS_TOKEN` for extension/automation clients.
+  - `server/store.ts` — **strictly owner-scoped** (`ownerId`) ephemeral JSON store (`.data/` locally, `/tmp/scout-data` on Vercel) isolating jobs, hunt summaries, and apply packs per authenticated web user or `telegram:<chatId>`. Note: migrating Telegram sessions and the public screening cache off `/tmp` into Firestore from the backend requires Firebase project ownership with IAM/service-account credentials for `firebase-admin/firestore`.
   - `server/services/scout.ts` — job screening (fail-closed), matching, apply pack generation, PDF CV parsing, interview coach, and voice translation.
   - `server/routes/telegram.ts` — Telegram webhook (fail-closed in production when `TELEGRAM_WEBHOOK_SECRET` is unset), long polling, and bounded instant job alerts.
   - `server/routes/extension.ts` — Chrome extension ZIP download and CORS-enabled pack sync.

@@ -38,6 +38,7 @@ export interface TelegramSession {
 
 export interface LatestApplyPack {
   id?: string;
+  ownerId?: string;
   jobId?: string;
   chatId?: string;
   source?: 'telegram' | 'web' | 'extension';
@@ -50,14 +51,19 @@ export interface LatestApplyPack {
   createdAt: string;
 }
 
+export interface StoredJobRecord extends JobRecord {
+  ownerId?: string;
+}
+
 export interface CachedScreeningEntry {
   screening: JobScreening;
   cachedAt: string;
 }
 
 interface StoreShape {
-  jobs: Record<string, JobRecord>;
+  jobs: Record<string, StoredJobRecord>;
   lastHuntSummary: HuntSummary | null;
+  lastHuntSummariesByOwner: Record<string, HuntSummary>;
   telegramSessions: Record<string, TelegramSession>;
   latestApplyPack: LatestApplyPack | null;
   applyPackQueue: LatestApplyPack[];
@@ -66,7 +72,8 @@ interface StoreShape {
 
 const DEFAULT_SCREENING_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_SCREENING_CACHE_ENTRIES = 500;
-const MAX_APPLY_PACK_QUEUE = 15;
+const MAX_APPLY_PACK_QUEUE_PER_OWNER = 15;
+const MAX_TOTAL_APPLY_PACK_QUEUE = 150;
 
 const DATA_DIR = process.env.VERCEL
   ? path.resolve('/tmp', 'scout-data')
@@ -82,12 +89,17 @@ function ensureStorePathSafe(): void {
   }
 }
 
+function scopedJobKey(dedupeKey: string, ownerId: string): string {
+  return `${ownerId}::${dedupeKey}`;
+}
+
 let state: StoreShape | null = null;
 
 function createEmptyStore(): StoreShape {
   return {
     jobs: {},
     lastHuntSummary: null,
+    lastHuntSummariesByOwner: {},
     telegramSessions: {},
     latestApplyPack: null,
     applyPackQueue: [],
@@ -105,6 +117,10 @@ function loadStore(): StoreShape {
       state = {
         jobs: parsed.jobs && typeof parsed.jobs === 'object' ? parsed.jobs : {},
         lastHuntSummary: parsed.lastHuntSummary ?? null,
+        lastHuntSummariesByOwner:
+          parsed.lastHuntSummariesByOwner && typeof parsed.lastHuntSummariesByOwner === 'object'
+            ? parsed.lastHuntSummariesByOwner
+            : {},
         telegramSessions:
           parsed.telegramSessions && typeof parsed.telegramSessions === 'object'
             ? parsed.telegramSessions
@@ -139,41 +155,55 @@ function persistStore(current: StoreShape): void {
   }
 }
 
-export function getAllJobs(): JobRecord[] {
+export function getAllJobs(ownerId: string): JobRecord[] {
+  if (!ownerId) return [];
   const store = loadStore();
-  return Object.values(store.jobs).sort((a, b) => {
-    const aTime = Date.parse(a.screenedAt || '') || 0;
-    const bTime = Date.parse(b.screenedAt || '') || 0;
-    if (bTime !== aTime) return bTime - aTime;
-    return Number(b.is_safe) - Number(a.is_safe);
-  });
+  return Object.values(store.jobs)
+    .filter((job) => job.ownerId === ownerId)
+    .map(({ ownerId: _ignored, ...job }) => job)
+    .sort((a, b) => {
+      const aTime = Date.parse(a.screenedAt || '') || 0;
+      const bTime = Date.parse(b.screenedAt || '') || 0;
+      if (bTime !== aTime) return bTime - aTime;
+      return Number(b.is_safe) - Number(a.is_safe);
+    });
 }
 
-export function getJobById(id: string): JobRecord | undefined {
+export function getJobById(id: string, ownerId: string): JobRecord | undefined {
+  if (!ownerId) return undefined;
   const store = loadStore();
-  return Object.values(store.jobs).find((job) => job.id === id);
+  const found = Object.values(store.jobs).find(
+    (job) => job.ownerId === ownerId && job.id === id
+  );
+  if (!found) return undefined;
+  const { ownerId: _ignored, ...clean } = found;
+  return clean;
 }
 
-export function hasDedupeKey(dedupeKey: string): boolean {
+export function hasDedupeKey(dedupeKey: string, ownerId: string): boolean {
+  if (!ownerId) return false;
   const store = loadStore();
-  return Boolean(store.jobs[dedupeKey]);
+  return Boolean(store.jobs[scopedJobKey(dedupeKey, ownerId)]);
 }
 
-export function upsertJobs(newJobs: JobRecord[]): void {
+export function upsertJobs(newJobs: JobRecord[], ownerId: string): void {
+  if (!ownerId || newJobs.length === 0) return;
   const store = loadStore();
   for (const job of newJobs) {
-    store.jobs[job.dedupeKey] = job;
+    store.jobs[scopedJobKey(job.dedupeKey, ownerId)] = { ...job, ownerId };
   }
   persistStore(store);
 }
 
-export function getLastHuntSummary(): HuntSummary | null {
-  return loadStore().lastHuntSummary;
+export function getLastHuntSummary(ownerId: string): HuntSummary | null {
+  if (!ownerId) return null;
+  return loadStore().lastHuntSummariesByOwner[ownerId] ?? null;
 }
 
-export function setLastHuntSummary(summary: HuntSummary): void {
+export function setLastHuntSummary(summary: HuntSummary, ownerId: string): void {
+  if (!ownerId) return;
   const store = loadStore();
-  store.lastHuntSummary = summary;
+  store.lastHuntSummariesByOwner[ownerId] = summary;
   persistStore(store);
 }
 
@@ -266,8 +296,13 @@ export function computePoolStats(jobs: JobRecord[]): {
   return { safeVerified, flaggedOrRestricted, scamCount, restrictedRemoteCount };
 }
 
-export function getLatestApplyPack(): LatestApplyPack | null {
-  return loadStore().latestApplyPack ?? null;
+export function getLatestApplyPack(ownerId: string): LatestApplyPack | null {
+  if (!ownerId) return null;
+  const store = loadStore();
+  const owned = store.applyPackQueue.find((item) => item.ownerId === ownerId);
+  if (owned) return owned;
+  if (store.latestApplyPack?.ownerId === ownerId) return store.latestApplyPack;
+  return null;
 }
 
 export function setLatestApplyPack(entry: LatestApplyPack): void {
@@ -275,16 +310,23 @@ export function setLatestApplyPack(entry: LatestApplyPack): void {
 }
 
 export function recordApplyPack(entry: LatestApplyPack): LatestApplyPack {
+  const ownerId = entry.ownerId?.trim();
+  if (!ownerId) {
+    throw new Error('recordApplyPack requires an ownerId for user isolation.');
+  }
   const store = loadStore();
   const normalized: LatestApplyPack = {
     ...entry,
+    ownerId,
     id: entry.id || `pack_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
     status: entry.status ?? 'ready',
     createdAt: entry.createdAt || new Date().toISOString(),
   };
   store.latestApplyPack = normalized;
-  const deduped = store.applyPackQueue.filter(
+
+  const sameOwnerDeduped = store.applyPackQueue.filter(
     (item) =>
+      item.ownerId === ownerId &&
       item.id !== normalized.id &&
       !(
         item.jobTitle === normalized.jobTitle &&
@@ -292,42 +334,62 @@ export function recordApplyPack(entry: LatestApplyPack): LatestApplyPack {
         item.jobUrl === normalized.jobUrl
       )
   );
-  store.applyPackQueue = [normalized, ...deduped].slice(0, MAX_APPLY_PACK_QUEUE);
+  const otherOwners = store.applyPackQueue.filter((item) => item.ownerId !== ownerId);
+
+  const boundedOwnerQueue = [normalized, ...sameOwnerDeduped].slice(
+    0,
+    MAX_APPLY_PACK_QUEUE_PER_OWNER
+  );
+  store.applyPackQueue = [...boundedOwnerQueue, ...otherOwners].slice(
+    0,
+    MAX_TOTAL_APPLY_PACK_QUEUE
+  );
   persistStore(store);
   return normalized;
 }
 
-export function getApplyPackQueue(): LatestApplyPack[] {
+export function getApplyPackQueue(ownerId: string): LatestApplyPack[] {
+  if (!ownerId) return [];
   const store = loadStore();
-  if (store.applyPackQueue.length > 0) return store.applyPackQueue;
-  return store.latestApplyPack ? [store.latestApplyPack] : [];
+  const owned = store.applyPackQueue.filter((item) => item.ownerId === ownerId);
+  if (owned.length > 0) return owned;
+  if (store.latestApplyPack?.ownerId === ownerId) return [store.latestApplyPack];
+  return [];
 }
 
-export function getApplyPackById(id: string): LatestApplyPack | undefined {
+export function getApplyPackById(id: string, ownerId: string): LatestApplyPack | undefined {
+  if (!ownerId) return undefined;
   const store = loadStore();
   return (
-    store.applyPackQueue.find((item) => item.id === id) ??
-    (store.latestApplyPack?.id === id ? store.latestApplyPack : undefined)
+    store.applyPackQueue.find((item) => item.ownerId === ownerId && item.id === id) ??
+    (store.latestApplyPack?.ownerId === ownerId && store.latestApplyPack?.id === id
+      ? store.latestApplyPack
+      : undefined)
   );
 }
 
-export function markApplyPackApplied(id?: string): LatestApplyPack | null {
+export function markApplyPackApplied(
+  id: string | undefined,
+  ownerId: string
+): LatestApplyPack | null {
+  if (!ownerId) return null;
   const store = loadStore();
   const now = new Date().toISOString();
   let updated: LatestApplyPack | null = null;
 
-  const targetId = id || store.latestApplyPack?.id;
+  const latestOwned = getLatestApplyPack(ownerId);
+  const targetId = id || latestOwned?.id;
   if (!targetId) return null;
 
   store.applyPackQueue = store.applyPackQueue.map((item) => {
-    if (item.id === targetId) {
+    if (item.ownerId === ownerId && item.id === targetId) {
       updated = { ...item, status: 'applied', appliedAt: now };
       return updated;
     }
     return item;
   });
 
-  if (store.latestApplyPack?.id === targetId) {
+  if (store.latestApplyPack?.ownerId === ownerId && store.latestApplyPack?.id === targetId) {
     updated = { ...store.latestApplyPack, status: 'applied', appliedAt: now };
     store.latestApplyPack = updated;
   }
@@ -374,4 +436,9 @@ export function setCachedScreenings(entries: Array<{ fingerprint: string; screen
     }
   }
   persistStore(store);
+}
+
+/** Test-only helper to reset in-memory store state between isolation unit tests. */
+export function _resetStoreForTests(): void {
+  state = createEmptyStore();
 }

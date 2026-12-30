@@ -35,8 +35,13 @@ function normalizeUrlForMatch(raw: string): string {
 }
 
 export function handleGetLatestPack(req: Request, res: Response): void {
-  const queue = getApplyPackQueue();
-  const latest = getLatestApplyPack() ?? queue[0] ?? null;
+  const ownerId = req.user?.uid;
+  if (!ownerId) {
+    res.status(401).json({ error: 'Authentication required.' });
+    return;
+  }
+  const queue = getApplyPackQueue(ownerId);
+  const latest = getLatestApplyPack(ownerId) ?? queue[0] ?? null;
   const tabUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
   let matchedPack = null;
 

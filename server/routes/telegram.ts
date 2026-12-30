@@ -338,11 +338,15 @@ function formatAlertStatus(chatId: string): string {
   return formatAlertStatusText(prefs, session.workModePreference);
 }
 
+function telegramOwnerId(chatId: string): string {
+  return `telegram:${chatId}`;
+}
+
 function resolveJobForChat(chatId: string, jobId: string): JobRecord | null {
   const session = getTelegramSession(chatId);
   const match = session.lastMatches.find((m) => m.job_id === jobId);
   if (match?.job) return match.job;
-  return getJobById(jobId) ?? null;
+  return getJobById(jobId, telegramOwnerId(chatId)) ?? null;
 }
 
 async function sendInterviewFeedbackToTelegram(
@@ -415,6 +419,7 @@ export async function runInstantJobAlerts(options?: {
     let hunted = huntCache.get(cacheKey);
     if (!hunted) {
       hunted = await runHunt({
+        ownerId: 'system:alerts',
         greenhouseSlugs: prefs.greenhouseSlugs || undefined,
         leverSlugs: prefs.leverSlugs || undefined,
         ashbySlugs: prefs.ashbySlugs || undefined,
@@ -577,7 +582,7 @@ export async function processTelegramUpdate(update: TelegramUpdate): Promise<voi
       const jobId = parts[1] ?? '';
       const reasonKey = parts[2] ?? '';
       const reasonLabel = REASON_LABELS[reasonKey] ?? 'Not a fit';
-      const job = getJobById(jobId);
+      const job = getJobById(jobId, telegramOwnerId(chatId));
       const entry = job ? `${reasonLabel} (${job.title} at ${job.company})` : reasonLabel;
       const nextReasons = Array.from(new Set([...session.rejectionReasons, entry])).slice(-15);
       updateTelegramSession(chatId, { rejectionReasons: nextReasons });
@@ -588,7 +593,7 @@ export async function processTelegramUpdate(update: TelegramUpdate): Promise<voi
     } else if (data.startsWith('apply:')) {
       const jobId = data.slice(6);
       const match = session.lastMatches.find((m) => m.job_id === jobId);
-      const job = match?.job ?? getJobById(jobId);
+      const job = match?.job ?? getJobById(jobId, telegramOwnerId(chatId));
       if (!job) {
         await sendText(
           chatId,
@@ -609,7 +614,7 @@ export async function processTelegramUpdate(update: TelegramUpdate): Promise<voi
       }
     } else if (data.startsWith('applied:')) {
       const packId = data.slice(8).trim();
-      const updated = markApplyPackApplied(packId);
+      const updated = markApplyPackApplied(packId, telegramOwnerId(chatId));
       if (updated) {
         await sendText(
           chatId,
@@ -772,7 +777,7 @@ export async function processTelegramUpdate(update: TelegramUpdate): Promise<voi
     for (const m of session.lastMatches.slice(0, 4)) {
       choices.push({ text: `🎤 ${m.job.title} (${m.job.company})`, callback_data: `prep:${m.job_id}` });
     }
-    const latest = getLatestApplyPack();
+    const latest = getLatestApplyPack(telegramOwnerId(chatId));
     if (choices.length === 0 && latest?.jobId) {
       choices.push({ text: `🎤 ${latest.jobTitle} (${latest.company})`, callback_data: `prep:${latest.jobId}` });
     }
@@ -839,7 +844,7 @@ export async function processTelegramUpdate(update: TelegramUpdate): Promise<voi
       });
     }
   } else if (cmd === '/autofill' || cmd === '/pack') {
-    const latest = getLatestApplyPack();
+    const latest = getLatestApplyPack(telegramOwnerId(chatId));
     if (!latest) {
       await sendText(
         chatId,
@@ -872,7 +877,7 @@ export async function processTelegramUpdate(update: TelegramUpdate): Promise<voi
       }
     } else {
       const match = session.lastMatches.find((m) => m.job_id === requestedJobId);
-      const job = match?.job ?? getJobById(requestedJobId);
+      const job = match?.job ?? getJobById(requestedJobId, telegramOwnerId(chatId));
       if (!job) {
         await sendText(
           chatId,
@@ -893,7 +898,7 @@ export async function processTelegramUpdate(update: TelegramUpdate): Promise<voi
       }
     }
   } else if (cmd === '/packjson') {
-    const latest = getLatestApplyPack();
+    const latest = getLatestApplyPack(telegramOwnerId(chatId));
     if (!latest) {
       await sendText(
         chatId,
@@ -949,7 +954,7 @@ export async function processTelegramUpdate(update: TelegramUpdate): Promise<voi
       chatId,
       'Hunting live verified jobs across Greenhouse, Lever, Ashby, Remotive, WeWorkRemotely, Jobicy, RemoteOK, and Arbeitnow...'
     );
-    const hunted = await runHunt({});
+    const hunted = await runHunt({ ownerId: telegramOwnerId(chatId) });
     await sendText(
       chatId,
       `Hunt complete.\n• Total fetched: ${hunted.summary.totalFetched}\n• Verified safe in pool: ${hunted.summary.safeVerified}\n• Flagged / restricted: ${hunted.summary.flaggedOrRestricted}\n\nSend /matches whenever your CV is uploaded.`
@@ -963,6 +968,7 @@ export async function processTelegramUpdate(update: TelegramUpdate): Promise<voi
     } else {
       await sendText(chatId, 'Scoring verified jobs against your CV and preferences...');
       const result = await runMatch({
+        ownerId: telegramOwnerId(chatId),
         cvText: session.cvText,
         workModePreference: session.workModePreference,
         rejectionReasons: session.rejectionReasons,
@@ -1146,6 +1152,7 @@ export async function processTelegramUpdate(update: TelegramUpdate): Promise<voi
       // Only clear pendingApplyJobId after generation succeeds
       updateTelegramSession(chatId, { pendingApplyJobId: null, pendingGapQuestion: null });
       const saved = recordApplyPack({
+        ownerId: telegramOwnerId(chatId),
         jobId: job.id,
         chatId,
         source: 'telegram',
@@ -1161,7 +1168,7 @@ export async function processTelegramUpdate(update: TelegramUpdate): Promise<voi
   } else if (text.length > 0 && text.length < 400 && extractFirstHttpUrl(text)) {
     const jobUrl = extractFirstHttpUrl(text)!;
     await sendText(chatId, 'Fetching & screening that job link with Scam Shield...');
-    const manual = await runManualJob({ url: jobUrl });
+    const manual = await runManualJob({ url: jobUrl, ownerId: telegramOwnerId(chatId) });
     const job = manual.job;
     if (!job.is_safe) {
       await sendText(
@@ -1192,6 +1199,7 @@ export async function processTelegramUpdate(update: TelegramUpdate): Promise<voi
       gapAnswer: '',
     });
     const saved = recordApplyPack({
+      ownerId: telegramOwnerId(chatId),
       jobId: job.id,
       chatId,
       source: 'telegram',
