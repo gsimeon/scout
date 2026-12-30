@@ -95,6 +95,20 @@ function getSafeHref(url: string): string | null {
   }
 }
 
+function formatScreenedDate(iso: string | undefined | null): string | null {
+  if (!iso) return null;
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return null;
+  try {
+    return new Date(ts).toLocaleDateString(undefined, {
+      month: 'short',
+      day: 'numeric',
+    });
+  } catch {
+    return null;
+  }
+}
+
 export function JobPoolPanel({
   jobs,
   summary,
@@ -546,18 +560,21 @@ export function JobPoolPanel({
             </p>
           </div>
           <div className="px-4 py-2.5">
-            <p className="text-[11px] text-slate-400">Safe &amp; Verified</p>
+            <p className="text-[11px] text-slate-400">Safe &amp; Screened</p>
             <p className="mt-0.5 font-mono text-lg font-semibold text-emerald-400 tabular-nums">
               {counts.safeVerified}
             </p>
           </div>
           <div className="px-4 py-2.5">
-            <p className="text-[11px] text-slate-400">Scam / Restricted</p>
+            <p className="text-[11px] text-slate-400">Flagged / Restricted</p>
             <p className="mt-0.5 font-mono text-lg font-semibold text-amber-400 tabular-nums">
               {counts.flaggedOrRestricted}
             </p>
           </div>
         </div>
+        <p className="text-[11px] text-slate-500">
+          AI-Screened indicates automated risk screening only, not independent employer verification. Always confirm the official company domain before sharing sensitive documents.
+        </p>
 
         {/* Source Feedback Line */}
         {summary?.sources && summary.sources.length > 0 && (
@@ -635,7 +652,7 @@ export function JobPoolPanel({
             {(
               [
                 { id: 'all', label: `All (${jobs.length})` },
-                { id: 'safe', label: `Verified (${counts.safeVerified})` },
+                { id: 'safe', label: `Safe (${counts.safeVerified})` },
                 { id: 'flagged', label: `Flagged (${counts.flaggedOrRestricted})` },
                 { id: 'global_africa', label: `Global / Africa (${counts.globalAfrica})` },
               ] as Array<{ id: FilterMode; label: string }>
@@ -711,11 +728,16 @@ export function JobPoolPanel({
           <ul className="divide-y divide-slate-800/75">
             {filteredJobs.map((job) => {
               const safeHref = getSafeHref(job.url);
-              const isUnverified = job.verification_status === 'unverified_flagged';
-              const isScam = !job.is_safe || isUnverified;
-              const isServerVerified = job.is_safe && job.verification_status === 'verified';
+              const isIncompleteScreening =
+                job.verification_status === 'unverified_flagged' &&
+                /incomplete|unavailable|not screened|manual review/i.test(job.scam_reason ?? '');
+              const isUnverified = isIncompleteScreening;
+              const isFlagged = (!job.is_safe || job.verification_status === 'unverified_flagged') && !isUnverified;
+              const isBlocked = isUnverified || isFlagged;
+              const isServerVerified = !isBlocked && job.verification_status === 'verified';
               const isRestricted =
-                !isScam && job.eligibility_scope === 'restricted_remote';
+                !isBlocked && job.eligibility_scope === 'restricted_remote';
+              const checkedLabel = formatScreenedDate(job.screenedAt);
 
               return (
                 <li
@@ -728,21 +750,26 @@ export function JobPoolPanel({
                         <h3 className="text-sm font-semibold text-slate-100">{job.title}</h3>
                         <span
                           className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium whitespace-nowrap ${
-                            isScam
+                            isFlagged
                               ? 'bg-red-500/15 text-red-300'
-                              : isRestricted
-                                ? 'bg-amber-500/15 text-amber-300'
-                                : isServerVerified
-                                  ? 'bg-emerald-500/20 text-emerald-200'
-                                  : 'bg-sky-500/15 text-sky-300'
+                              : isUnverified
+                                ? 'bg-slate-700/50 text-slate-200'
+                                : isRestricted
+                                  ? 'bg-amber-500/15 text-amber-300'
+                                  : isServerVerified
+                                    ? 'bg-emerald-500/20 text-emerald-200'
+                                    : 'bg-sky-500/15 text-sky-300'
                           }`}
                         >
-                          {isScam ? (
+                          {isFlagged ? (
                             <>
                               <ShieldAlert className="h-3 w-3" />
-                              {isUnverified && job.scam_reason?.includes('incomplete')
-                                ? 'Unverified / Flagged'
-                                : 'Flagged'}
+                              Flagged
+                            </>
+                          ) : isUnverified ? (
+                            <>
+                              <AlertTriangle className="h-3 w-3" />
+                              Unverified
                             </>
                           ) : isRestricted ? (
                             <>
@@ -785,11 +812,19 @@ export function JobPoolPanel({
                         <span className="font-mono text-[11px] uppercase text-slate-500">
                           {job.source.replace('_', ' ')}
                         </span>
+                        {checkedLabel && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="text-[11px] text-slate-500">
+                              Checked {checkedLabel}
+                            </span>
+                          </>
+                        )}
                       </div>
                     </div>
 
                     <div className="flex shrink-0 items-center gap-1.5">
-                      {!isScam && (
+                      {!isBlocked && (
                         <button
                           type="button"
                           onClick={() => onPreparePackForJob(job)}
@@ -816,9 +851,21 @@ export function JobPoolPanel({
                     {job.clean_summary}
                   </p>
 
-                  {isScam && job.scam_reason && (
-                    <p className="mt-2 rounded-md border border-red-500/20 bg-red-500/10 px-2.5 py-1.5 text-xs text-red-200">
-                      <span className="font-medium text-red-300">Scam Shield note:</span>{' '}
+                  {isBlocked && job.scam_reason && (
+                    <p
+                      className={`mt-2 rounded-md border px-2.5 py-1.5 text-xs ${
+                        isUnverified
+                          ? 'border-slate-700 bg-slate-800/60 text-slate-200'
+                          : 'border-red-500/20 bg-red-500/10 text-red-200'
+                      }`}
+                    >
+                      <span
+                        className={`font-medium ${
+                          isUnverified ? 'text-slate-100' : 'text-red-300'
+                        }`}
+                      >
+                        {isUnverified ? 'Screening notice:' : 'Scam Shield note:'}
+                      </span>{' '}
                       {job.scam_reason}
                     </p>
                   )}

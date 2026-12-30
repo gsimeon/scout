@@ -11,7 +11,9 @@ import {
   sanitizeErrorMessage,
 } from '../server/services/telegramHelpers.ts';
 import { requireAccessToken } from '../server/app.ts';
-import { requireAuthenticatedUser } from '../server/auth.ts';
+import { requireAuthenticatedUser, requireFirebaseUser } from '../server/auth.ts';
+import { createRateLimiter } from '../server/middleware/rateLimit.ts';
+import { apiErrorHandler, getRequestId } from '../server/middleware/requestContext.ts';
 import { verifyTelegramSecret } from '../server/routes/telegram.ts';
 import type { AlertPreferences, JobRecord, TailoredCV } from '../shared/types.ts';
 
@@ -51,10 +53,12 @@ function makeMockReq(headers: Record<string, string> = {}): express.Request {
 function makeMockRes() {
   const statusMock = vi.fn().mockReturnThis();
   const jsonMock = vi.fn().mockReturnThis();
+  const setHeaderMock = vi.fn();
   return {
-    res: { status: statusMock, json: jsonMock } as unknown as express.Response,
+    res: { status: statusMock, json: jsonMock, setHeader: setHeaderMock } as unknown as express.Response,
     statusMock,
     jsonMock,
+    setHeaderMock,
   };
 }
 
@@ -286,13 +290,51 @@ describe('production security safeguards', () => {
     expect(next).not.toHaveBeenCalled();
   });
 
-  it('accepts explicitly configured SCOUT_ACCESS_TOKEN on requireAuthenticatedUser', async () => {
+  it('assigns scoped extension_service identity for SCOUT_ACCESS_TOKEN on requireAuthenticatedUser', async () => {
     process.env.SCOUT_ACCESS_TOKEN = 'ext-sync-token';
     const next = vi.fn();
     const { res, statusMock } = makeMockRes();
-    await requireAuthenticatedUser(makeMockReq({ 'x-scout-token': 'ext-sync-token' }), res, next);
+    const req = makeMockReq({ 'x-scout-token': 'ext-sync-token' });
+    await requireAuthenticatedUser(req, res, next);
     expect(next).toHaveBeenCalledTimes(1);
     expect(statusMock).not.toHaveBeenCalled();
+    expect(req.user).toEqual({
+      uid: 'service:extension',
+      emailVerified: true,
+      authMethod: 'access_token',
+      role: 'extension_service',
+    });
+  });
+
+  it('rejects shared SCOUT_ACCESS_TOKEN with 403 on personal requireFirebaseUser endpoints', async () => {
+    process.env.SCOUT_ACCESS_TOKEN = 'ext-sync-token';
+    const next = vi.fn();
+    const { res, statusMock } = makeMockRes();
+    await requireFirebaseUser(makeMockReq({ 'x-scout-token': 'ext-sync-token' }), res, next);
+    expect(statusMock).toHaveBeenCalledWith(403);
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it('isolates rate limit quotas per authenticated user uid even behind the same IP', () => {
+    const limiter = createRateLimiter({ windowMs: 60_000, max: 1, keyPrefix: 'test-user' });
+    const reqUserA = makeMockReq({ 'x-forwarded-for': '203.0.113.10' });
+    reqUserA.user = { uid: 'uid_a', emailVerified: true, authMethod: 'firebase', role: 'user' };
+    const reqUserB = makeMockReq({ 'x-forwarded-for': '203.0.113.10' });
+    reqUserB.user = { uid: 'uid_b', emailVerified: true, authMethod: 'firebase', role: 'user' };
+
+    const nextA1 = vi.fn();
+    limiter(reqUserA, makeMockRes().res, nextA1);
+    expect(nextA1).toHaveBeenCalledTimes(1);
+
+    const resA2 = makeMockRes();
+    const nextA2 = vi.fn();
+    limiter(reqUserA, resA2.res, nextA2);
+    expect(resA2.statusMock).toHaveBeenCalledWith(429);
+    expect(nextA2).not.toHaveBeenCalled();
+
+    const nextB1 = vi.fn();
+    limiter(reqUserB, makeMockRes().res, nextB1);
+    expect(nextB1).toHaveBeenCalledTimes(1);
   });
 
   it('keeps missing-screening fallbacks fail-closed in server/services/scout.ts', () => {
@@ -303,5 +345,26 @@ describe('production security safeguards', () => {
     expect(scoutCode).not.toMatch(/if\s*\(!screening\)\s*\{[\s\S]{0,200}is_safe:\s*true/);
     expect(scoutCode).toContain("verification_status: 'unverified_flagged'");
     expect(scoutCode).toContain("verification_status: s.is_safe ? 'ai_screened' : 'unverified_flagged'");
+  });
+
+  it('sanitizes X-Request-Id and returns consistent JSON without stack traces from apiErrorHandler', () => {
+    const validReq = makeMockReq({ 'x-request-id': 'req_abc12345' });
+    expect(getRequestId(validReq)).toBe('req_abc12345');
+
+    const unsafeReq = makeMockReq({ 'x-request-id': 'bad\ninjected-header' });
+    const generated = getRequestId(unsafeReq);
+    expect(generated).not.toContain('\n');
+    expect(generated.length).toBeGreaterThanOrEqual(8);
+
+    const next = vi.fn();
+    const { res, statusMock, jsonMock, setHeaderMock } = makeMockRes();
+    apiErrorHandler(new Error('Internal DB detail should not leak'), validReq, res, next);
+    expect(setHeaderMock).toHaveBeenCalledWith('X-Request-Id', 'req_abc12345');
+    expect(statusMock).toHaveBeenCalledWith(500);
+    expect(jsonMock).toHaveBeenCalledWith({
+      error: 'Internal server error. Please try again.',
+      code: 'INTERNAL_ERROR',
+      requestId: 'req_abc12345',
+    });
   });
 });

@@ -5,14 +5,15 @@ Scout is a full-stack React 19, Vite, Express, TypeScript, Firebase, and Gemini 
 ## Key Capabilities
 
 - **Multi-Source Job Discovery:** Fetches live postings from Greenhouse, Lever, Ashby, Remotive, WeWorkRemotely, Jobicy, RemoteOK, and Arbeitnow, plus manual URL/text screening and web-grounded search.
-- **Fail-Closed Scam Shield:** Every listing carries a three-state `verification_status` (`verified`, `ai_screened`, or `unverified_flagged`). Incomplete or failed AI screenings fail closed (`is_safe: false`, `unverified_flagged`) and are excluded from safe match pools until manually reviewed.
+- **Fail-Closed Scam Shield:** Job cards distinguish **Verified**, **AI-Screened**, **Unverified**, and **Flagged** states with source and last-checked dates. Incomplete or failed AI screenings fail closed (`is_safe: false`, `unverified_flagged`) and block `Prepare Pack` until manually reviewed.
+- **Privacy & Data Deletion Controls:** In-app **Privacy & Data Controls** modal lets signed-in users review what is stored, wipe only their saved CV, or permanently delete their saved jobs, tracker records, private profile, and server-side cached records via `POST /api/account/cleanup`.
 - **Firebase Auth & Firestore Persistence:** Google Sign-In (`signInWithPopup`) with strict per-user isolation enforced by `firestore.rules` and verified backend `verifyIdToken` middleware. Stores:
   - `/users/{userId}` — account metadata (no PII)
   - `/users/{userId}/private/profile` — private CV text, preferences, translation target language, and rejection feedback
   - `/users/{userId}/applications/{applicationId}` — durable application tracker (`saved`, `ready`, `applied`, `interview`, `offer`, `rejected`) with interview/follow-up dates and private notes
   - `/users/{userId}/savedJobs/{jobId}` — user-isolated screened job pool
 - **Application Tracker Modal:** Filter by status, update pipeline stage inline, save interview/follow-up dates and notes, open role links, and delete entries directly in Firestore.
-- **CV Matching & Apply Packs:** Scores jobs against your CV, asks a quick gap question, generates tailored ATS CV & Cover Letter PDFs (client and server share `/shared/pdfBuilder.ts`), and saves ready packs straight into your tracker.
+- **CV Matching & Editable Apply Packs:** Scores jobs against your CV, asks a quick gap question, lets you review and edit the generated cover note before exporting tailored ATS CV & Cover Letter PDFs (client and server share `/shared/pdfBuilder.ts`), and saves ready packs straight into your tracker.
 - **Interview Prep Coach & Global Voice Translator:** Run technical or behavioral mock interviews via text or voice notes, and transcribe/translate voice notes across English, French, Spanish, German, Portuguese, Mandarin, Arabic, Hindi, Nigerian Pidgin, Yoruba, Igbo, Hausa, and code-switching.
 - **Telegram Bot & Instant Alerts:** Full webhook (`/api/telegram`) and preview long-polling support with `/hunt`, `/matches`, `/apply`, `/prep`, `/translate`, `/alerts on`, `/autofill`, `/packjson`, and `/extension`.
 - **Chrome Auto-Fill Extension (Manifest V3):** Downloadable from `/api/extension/download` or `/extension` in Telegram. Fills forms safely without ever auto-clicking Submit.
@@ -27,7 +28,8 @@ Scout is a full-stack React 19, Vite, Express, TypeScript, Firebase, and Gemini 
   - `src/components/ErrorBoundary.tsx` — React error boundary with structured Firestore error formatting.
 - **Backend:** Express + TypeScript (`server/`)
   - `server/auth.ts` — `requireAuthenticatedUser` middleware validating Firebase ID tokens via `firebase-admin/auth` `verifyIdToken(token)` (no IAM required, no `checkRevoked`) or explicitly configured `SCOUT_ACCESS_TOKEN` for extension/automation clients.
-  - `server/store.ts` — **strictly owner-scoped** (`ownerId`) ephemeral JSON store (`.data/` locally, `/tmp/scout-data` on Vercel) isolating jobs, hunt summaries, and apply packs per authenticated web user or `telegram:<chatId>`. Note: migrating Telegram sessions and the public screening cache off `/tmp` into Firestore from the backend requires Firebase project ownership with IAM/service-account credentials for `firebase-admin/firestore`.
+  - `server/firestoreAdminStore.ts` — Firebase Admin SDK Firestore persistence (using Application Default Credentials and explicit `firestoreDatabaseId`) for `serverTelegramSessions`, `serverApplyPacks`, `serverHuntSummaries`, `serverJobs`, and `serverScreeningCache`, all blocked from client SDKs by default-deny `firestore.rules`.
+  - `server/store.ts` — **strictly owner-scoped** (`ownerId`) store that hydrates from and writes through to Firestore when IAM access (`roles/datastore.user`) is granted, falling back safely to local/temp disk during offline tests or before IAM setup.
   - `server/services/scout.ts` — job screening (fail-closed), matching, apply pack generation, PDF CV parsing, interview coach, and voice translation.
   - `server/routes/telegram.ts` — Telegram webhook (fail-closed in production when `TELEGRAM_WEBHOOK_SECRET` is unset), long polling, and bounded instant job alerts.
   - `server/routes/extension.ts` — Chrome extension ZIP download and CORS-enabled pack sync.
@@ -69,7 +71,8 @@ npm run vercel-build         # Frontend + Vercel serverless Express bundle
 ## API Endpoints
 
 ### Public
-- `GET /api/health` — service health check
+- `GET /api/health` — service health, non-secret configuration flags, `storeMode`, `rateLimitMode`, and `requestId`
+- `GET /api/health/ready` — readiness check (`200` when required runtime secrets are configured, `503` otherwise)
 - `GET /api/telegram/status` — non-secret bot/polling configuration status
 - `GET /api/extension/download` — downloads Scout Chrome extension `.zip`
 
@@ -77,17 +80,29 @@ npm run vercel-build         # Frontend + Vercel serverless Express bundle
 - `POST /api/telegram` — Telegram webhook (enforces `x-telegram-bot-api-secret-token`; fails closed with `503` in production if unset)
 - `GET/POST /api/cron/alerts` — scheduled instant job alerts (enforces `CRON_SECRET`)
 
-### Authenticated Endpoints (Firebase ID Token or configured `SCOUT_ACCESS_TOKEN`)
+### Authenticated Endpoints (Individual Firebase ID Token)
 - `GET /api/jobs`
 - `POST /api/hunt`, `POST /api/hunt/manual`, `POST /api/hunt/web-search`
 - `POST /api/match`
-- `POST /api/apply-pack`
 - `GET /api/packs`, `POST /api/packs/mark-applied`
-- `GET /api/extension/latest-pack`, `POST /api/extension/mark-applied`
 - `POST /api/parse-cv`
 - `POST /api/interview/start`, `POST /api/interview/answer`
 - `POST /api/voice/translate`
 - `POST /api/telegram/polling`
+- `POST /api/account/cleanup` — deletes only the caller's backend cached jobs, hunt summary, and apply packs
+
+### Extension Sync Endpoints (Firebase ID Token or scoped `SCOUT_ACCESS_TOKEN` service identity)
+- `POST /api/apply-pack`
+- `GET /api/extension/latest-pack`, `POST /api/extension/mark-applied`
+
+## Observability & Remaining Production Infrastructure
+
+- **Structured Request Logging:** API requests receive a validated `X-Request-Id` response header and emit JSON logs (`method`, `path`, `status`, `durationMs`, `uid`) without recording headers, tokens, or CV content. Unhandled errors return `{ error, code, requestId }` JSON without stack traces.
+- **External Setup Still Recommended Before Broad Public Launch:**
+  1. Grant `roles/datastore.user` to the runtime service account on the Firebase project so `firestoreAdminStatus` switches from `permission_denied` to `ready`.
+  2. Replace in-memory rate limiting (`rateLimitMode: "in_memory"`) with a shared Redis / Upstash store when running multiple serverless instances.
+  3. Run Firestore emulator-backed adversarial tests against `firestore.rules` in CI.
+  4. Execute staging smoke tests for Google sign-in, CV upload, job hunt, apply pack PDF download, Telegram webhook, and Chrome extension sync.
 
 ## Security Rules Reminder
 

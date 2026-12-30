@@ -9,6 +9,14 @@ import type {
   MatchItem,
   WorkModePreference,
 } from '../shared/types.ts';
+import {
+  hydrateFromAdminFirestore,
+  syncApplyPackToFirestore,
+  syncHuntSummaryToFirestore,
+  syncJobsToFirestore,
+  syncScreeningCacheToFirestore,
+  syncTelegramSessionToFirestore,
+} from './firestoreAdminStore.ts';
 
 export interface ActiveInterviewSession {
   jobId: string;
@@ -186,13 +194,59 @@ export function hasDedupeKey(dedupeKey: string, ownerId: string): boolean {
   return Boolean(store.jobs[scopedJobKey(dedupeKey, ownerId)]);
 }
 
+let hydrationStarted = false;
+
+/**
+ * Hydrates durable backend records from Firestore Admin SDK once on startup when IAM
+ * access (`roles/datastore.user`) is granted. Safely falls back to the local owner-scoped
+ * store when running tests or before IAM is configured.
+ */
+export function initBackendStoreHydration(): void {
+  if (hydrationStarted || process.env.VITEST) return;
+  hydrationStarted = true;
+  void hydrateFromAdminFirestore()
+    .then((snapshot) => {
+      if (!snapshot) return;
+      const store = loadStore();
+      store.jobs = { ...store.jobs, ...snapshot.jobs };
+      store.lastHuntSummariesByOwner = {
+        ...store.lastHuntSummariesByOwner,
+        ...snapshot.lastHuntSummariesByOwner,
+      };
+      store.telegramSessions = {
+        ...store.telegramSessions,
+        ...snapshot.telegramSessions,
+      };
+      if (snapshot.applyPackQueue.length > 0) {
+        const seenIds = new Set(snapshot.applyPackQueue.map((p) => p.id));
+        store.applyPackQueue = [
+          ...snapshot.applyPackQueue,
+          ...store.applyPackQueue.filter((p) => !seenIds.has(p.id)),
+        ].slice(0, MAX_TOTAL_APPLY_PACK_QUEUE);
+        store.latestApplyPack = store.applyPackQueue[0] ?? store.latestApplyPack;
+      }
+      store.screeningCache = { ...store.screeningCache, ...snapshot.screeningCache };
+      persistStore(store);
+      console.log(
+        `Hydrated backend store from Firestore (${Object.keys(snapshot.telegramSessions).length} Telegram sessions, ${snapshot.applyPackQueue.length} packs, ${Object.keys(snapshot.jobs).length} jobs).`
+      );
+    })
+    .catch((err) => {
+      console.warn('Firestore backend hydration warning:', err instanceof Error ? err.message : err);
+    });
+}
+
 export function upsertJobs(newJobs: JobRecord[], ownerId: string): void {
   if (!ownerId || newJobs.length === 0) return;
   const store = loadStore();
+  const stored: StoredJobRecord[] = [];
   for (const job of newJobs) {
-    store.jobs[scopedJobKey(job.dedupeKey, ownerId)] = { ...job, ownerId };
+    const rec: StoredJobRecord = { ...job, ownerId };
+    store.jobs[scopedJobKey(job.dedupeKey, ownerId)] = rec;
+    stored.push(rec);
   }
   persistStore(store);
+  syncJobsToFirestore(stored);
 }
 
 export function getLastHuntSummary(ownerId: string): HuntSummary | null {
@@ -205,6 +259,7 @@ export function setLastHuntSummary(summary: HuntSummary, ownerId: string): void 
   const store = loadStore();
   store.lastHuntSummariesByOwner[ownerId] = summary;
   persistStore(store);
+  syncHuntSummaryToFirestore(ownerId, summary);
 }
 
 export function createDefaultAlertPreferences(): AlertPreferences {
@@ -267,6 +322,7 @@ export function updateTelegramSession(
   };
   store.telegramSessions[chatId] = updated;
   persistStore(store);
+  syncTelegramSessionToFirestore(updated);
   return updated;
 }
 
@@ -345,6 +401,7 @@ export function recordApplyPack(entry: LatestApplyPack): LatestApplyPack {
     MAX_TOTAL_APPLY_PACK_QUEUE
   );
   persistStore(store);
+  syncApplyPackToFirestore(normalized);
   return normalized;
 }
 
@@ -396,6 +453,7 @@ export function markApplyPackApplied(
 
   if (updated) {
     persistStore(store);
+    syncApplyPackToFirestore(updated);
   }
   return updated;
 }
@@ -419,8 +477,11 @@ export function setCachedScreenings(entries: Array<{ fingerprint: string; screen
   if (entries.length === 0) return;
   const store = loadStore();
   const now = new Date().toISOString();
+  const syncEntries: Array<{ fingerprint: string; entry: CachedScreeningEntry }> = [];
   for (const { fingerprint, screening } of entries) {
-    store.screeningCache[fingerprint] = { screening, cachedAt: now };
+    const entry: CachedScreeningEntry = { screening, cachedAt: now };
+    store.screeningCache[fingerprint] = entry;
+    syncEntries.push({ fingerprint, entry });
   }
   const keys = Object.keys(store.screeningCache);
   if (keys.length > MAX_SCREENING_CACHE_ENTRIES) {
@@ -436,9 +497,54 @@ export function setCachedScreenings(entries: Array<{ fingerprint: string; screen
     }
   }
   persistStore(store);
+  syncScreeningCacheToFirestore(syncEntries);
+}
+
+/**
+ * Deletes backend job pool records, hunt summary, and apply packs owned by a single user.
+ * Never affects other users' records.
+ */
+export function deleteUserBackendData(ownerId: string): {
+  deletedJobs: number;
+  deletedPacks: number;
+  deletedSummary: boolean;
+} {
+  const cleanOwner = ownerId?.trim();
+  if (!cleanOwner) {
+    return { deletedJobs: 0, deletedPacks: 0, deletedSummary: false };
+  }
+  const store = loadStore();
+
+  let deletedJobs = 0;
+  for (const [key, job] of Object.entries(store.jobs)) {
+    if (job.ownerId === cleanOwner) {
+      delete store.jobs[key];
+      deletedJobs += 1;
+    }
+  }
+
+  const prevPackCount = store.applyPackQueue.length;
+  store.applyPackQueue = store.applyPackQueue.filter((p) => p.ownerId !== cleanOwner);
+  const deletedPacks = prevPackCount - store.applyPackQueue.length;
+
+  if (store.latestApplyPack?.ownerId === cleanOwner) {
+    store.latestApplyPack = store.applyPackQueue[0] ?? null;
+  }
+
+  let deletedSummary = false;
+  if (cleanOwner in store.lastHuntSummariesByOwner) {
+    delete store.lastHuntSummariesByOwner[cleanOwner];
+    deletedSummary = true;
+  }
+
+  if (deletedJobs > 0 || deletedPacks > 0 || deletedSummary) {
+    persistStore(store);
+  }
+  return { deletedJobs, deletedPacks, deletedSummary };
 }
 
 /** Test-only helper to reset in-memory store state between isolation unit tests. */
 export function _resetStoreForTests(): void {
   state = createEmptyStore();
 }
+

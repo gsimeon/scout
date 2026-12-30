@@ -443,3 +443,75 @@ export async function saveJobsBatch(
     handleFirestoreError(err, OperationType.WRITE, path);
   }
 }
+
+export async function deleteUserCvData(uid: string): Promise<void> {
+  const path = `users/${uid}/private/profile`;
+  try {
+    const ref = doc(db, 'users', uid, 'private', 'profile');
+    const existing = await getDoc(ref);
+    if (!existing.exists()) return;
+    await updateDoc(ref, {
+      cvText: '',
+      cvLabel: '',
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteAllUserData(uid: string): Promise<{
+  deletedProfile: boolean;
+  deletedApplications: number;
+  deletedSavedJobs: number;
+}> {
+  let deletedProfile = false;
+  let deletedApplications = 0;
+  let deletedSavedJobs = 0;
+
+  const profilePath = `users/${uid}/private/profile`;
+  try {
+    const profileRef = doc(db, 'users', uid, 'private', 'profile');
+    const profileSnap = await getDoc(profileRef);
+    if (profileSnap.exists()) {
+      await deleteDoc(profileRef);
+      deletedProfile = true;
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, profilePath);
+  }
+
+  // Delete user subcollections in bounded batches (max 5 passes each)
+  for (let pass = 0; pass < 5; pass++) {
+    const path = `users/${uid}/applications`;
+    try {
+      const snap = await getDocs(query(collection(db, 'users', uid, 'applications'), limit(100)));
+      if (snap.empty) break;
+      const batch = writeBatch(db);
+      for (const d of snap.docs) batch.delete(d.ref);
+      await batch.commit();
+      deletedApplications += snap.docs.length;
+      if (snap.docs.length < 100) break;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, path);
+    }
+  }
+
+  for (let pass = 0; pass < 5; pass++) {
+    const path = `users/${uid}/savedJobs`;
+    try {
+      const snap = await getDocs(query(collection(db, 'users', uid, 'savedJobs'), limit(120)));
+      if (snap.empty) break;
+      const batch = writeBatch(db);
+      for (const d of snap.docs) batch.delete(d.ref);
+      await batch.commit();
+      deletedSavedJobs += snap.docs.length;
+      if (snap.docs.length < 120) break;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, path);
+    }
+  }
+
+  return { deletedProfile, deletedApplications, deletedSavedJobs };
+}
+

@@ -10,6 +10,7 @@ import type {
 } from '../shared/types.ts';
 import { ApplicationTrackerModal } from './components/ApplicationTrackerModal.tsx';
 import { JobPoolPanel } from './components/JobPoolPanel.tsx';
+import { PrivacyControlsModal } from './components/PrivacyControlsModal.tsx';
 import { ScoutLogo } from './components/ScoutLogo.tsx';
 import { TelegramSimulator } from './components/TelegramSimulator.tsx';
 import { WebhookModal } from './components/WebhookModal.tsx';
@@ -35,6 +36,9 @@ export default function App() {
   const [huntError, setHuntError] = useState<string | null>(null);
   const [webhookOpen, setWebhookOpen] = useState(false);
   const [trackerOpen, setTrackerOpen] = useState(false);
+  const [privacyOpen, setPrivacyOpen] = useState(false);
+  const [clearCvSignal, setClearCvSignal] = useState(0);
+  const [clearAllSignal, setClearAllSignal] = useState(0);
   const [externalJobRequest, setExternalJobRequest] = useState<{
     job: JobRecord;
     requestId: number;
@@ -247,7 +251,14 @@ export default function App() {
               onClick={() => setWebhookOpen(true)}
               className="transition-colors hover:text-slate-100 whitespace-nowrap shrink-0"
             >
-              Webhook &amp; Extension
+              Extension
+            </button>
+            <button
+              type="button"
+              onClick={() => setPrivacyOpen(true)}
+              className="transition-colors hover:text-slate-100 whitespace-nowrap shrink-0"
+            >
+              Privacy
             </button>
           </nav>
 
@@ -359,10 +370,23 @@ export default function App() {
               verifiedJobCount={verifiedJobCount}
               onRequestHunt={handleHunt}
               externalJobRequest={externalJobRequest}
+              clearCvSignal={clearCvSignal}
+              clearAllSignal={clearAllSignal}
             />
           </div>
         </div>
       </main>
+
+      <footer className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-2 border-t border-slate-800/70 px-4 py-3 text-[11px] text-slate-500 sm:px-6">
+        <span>Scout never auto-submits applications — always review AI-drafted materials before applying.</span>
+        <button
+          type="button"
+          onClick={() => setPrivacyOpen(true)}
+          className="font-medium text-slate-400 transition-colors hover:text-slate-100"
+        >
+          Privacy &amp; Data Controls
+        </button>
+      </footer>
 
       <ApplicationTrackerModal
         open={trackerOpen}
@@ -373,6 +397,18 @@ export default function App() {
         open={webhookOpen}
         onClose={() => setWebhookOpen(false)}
         telegramConfigured={telegramConfigured}
+      />
+
+      <PrivacyControlsModal
+        open={privacyOpen}
+        onClose={() => setPrivacyOpen(false)}
+        onCvDeleted={() => setClearCvSignal((n) => n + 1)}
+        onAllDataDeleted={() => {
+          savedJobIdsRef.current = new Set();
+          setJobs([]);
+          setSummary(null);
+          setClearAllSignal((n) => n + 1);
+        }}
       />
     </div>
   );

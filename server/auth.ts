@@ -10,6 +10,7 @@ export interface VerifiedRequestUser {
   email?: string;
   emailVerified: boolean;
   authMethod: 'firebase' | 'access_token';
+  role: 'user' | 'extension_service';
 }
 
 declare global {
@@ -24,8 +25,6 @@ let cachedProjectId: string | null = null;
 let cachedApp: App | null = null;
 
 function resolveFirebaseProjectId(): string | null {
-  if (cachedProjectId) return cachedProjectId;
-
   const envProjectId =
     process.env.FIREBASE_PROJECT_ID?.trim() ||
     process.env.GCLOUD_PROJECT?.trim() ||
@@ -34,6 +33,8 @@ function resolveFirebaseProjectId(): string | null {
     cachedProjectId = envProjectId;
     return cachedProjectId;
   }
+
+  if (cachedProjectId) return cachedProjectId;
 
   try {
     const configPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
@@ -51,7 +52,34 @@ function resolveFirebaseProjectId(): string | null {
   return null;
 }
 
-function getFirebaseAdminApp(): App | null {
+export function resolveFirebaseDatabaseId(): string | null {
+  const envDbId = process.env.FIREBASE_DATABASE_ID?.trim();
+  if (envDbId && envDbId !== '(default)') return envDbId;
+
+  try {
+    const configPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+    if (fs.existsSync(configPath)) {
+      const parsed = JSON.parse(fs.readFileSync(configPath, 'utf8')) as {
+        firestoreDatabaseId?: string;
+      };
+      const dbId = parsed.firestoreDatabaseId?.trim();
+      if (dbId && dbId !== '(default)') return dbId;
+    }
+  } catch (err) {
+    console.warn(
+      'Unable to read firestoreDatabaseId from firebase-applet-config.json:',
+      err instanceof Error ? err.message : err
+    );
+  }
+
+  return null;
+}
+
+export function isFirebaseAuthConfigured(): boolean {
+  return Boolean(resolveFirebaseProjectId());
+}
+
+export function getFirebaseAdminApp(): App | null {
   if (cachedApp) return cachedApp;
   const projectId = resolveFirebaseProjectId();
   if (!projectId) return null;
@@ -89,6 +117,7 @@ export async function verifyFirebaseIdToken(
       email: decoded.email,
       emailVerified: Boolean(decoded.email_verified),
       authMethod: 'firebase',
+      role: 'user',
     };
   } catch {
     return null;
@@ -115,18 +144,54 @@ export function verifyConfiguredAccessToken(
 }
 
 /**
- * Protects backend API routes by requiring either:
- * 1) A valid Firebase ID token in Authorization: Bearer <idToken>, OR
- * 2) An explicitly configured SCOUT_ACCESS_TOKEN in Authorization or X-Scout-Token
- *    (used by the Chrome extension or headless automation).
+ * Strictly requires an individual verified Firebase ID token.
+ * Rejects shared SCOUT_ACCESS_TOKEN service credentials with 403 so personal user
+ * endpoints can never be shared across multiple people via one token.
+ */
+export const requireFirebaseUser: express.RequestHandler = async (req, res, next) => {
+  if (verifyConfiguredAccessToken(req)) {
+    res.status(403).json({
+      error:
+        'Shared SCOUT_ACCESS_TOKEN is restricted to extension sync endpoints. Sign in with Google to access personal user endpoints.',
+    });
+    return;
+  }
+
+  const authHeader = req.header('authorization')?.trim() ?? '';
+  const match = authHeader.match(/^Bearer\s+(.+)$/i);
+  const bearerToken = match?.[1]?.trim() ?? '';
+
+  if (!bearerToken) {
+    res.status(401).json({
+      error: 'Authentication required. Please sign in with Google.',
+    });
+    return;
+  }
+
+  const verified = await verifyFirebaseIdToken(bearerToken);
+  if (!verified) {
+    res.status(401).json({
+      error: 'Invalid or expired authentication token. Please sign in again.',
+    });
+    return;
+  }
+
+  req.user = verified;
+  next();
+};
+
+/**
+ * Allows either an individual verified Firebase ID token OR an explicitly configured
+ * SCOUT_ACCESS_TOKEN scoped strictly to the extension_service identity (never mixed with
+ * personal Firebase user UIDs). Use ONLY on extension sync endpoints.
  */
 export const requireAuthenticatedUser: express.RequestHandler = async (req, res, next) => {
-  // Allow explicitly configured SCOUT_ACCESS_TOKEN (extension/automation)
   if (verifyConfiguredAccessToken(req)) {
     req.user = {
-      uid: 'access-token-client',
+      uid: 'service:extension',
       emailVerified: true,
       authMethod: 'access_token',
+      role: 'extension_service',
     };
     next();
     return;
@@ -138,7 +203,7 @@ export const requireAuthenticatedUser: express.RequestHandler = async (req, res,
 
   if (!bearerToken) {
     res.status(401).json({
-      error: 'Authentication required. Please sign in with Google or provide a valid access token.',
+      error: 'Authentication required. Please sign in with Google or provide a valid extension sync token.',
     });
     return;
   }

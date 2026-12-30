@@ -35,9 +35,11 @@ export function ApplyPackCard({
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [showAutofill, setShowAutofill] = useState(true);
   const [downloadingPdf, setDownloadingPdf] = useState<'cv' | 'cover' | null>(null);
+  const [editedCoverNote, setEditedCoverNote] = useState(pack.cover_note);
 
   const directUrl = getDirectApplyUrl(jobUrl);
   const fields = pack.form_fields;
+  const isCoverEdited = editedCoverNote !== pack.cover_note;
 
   const handleDownloadCv = async () => {
     setDownloadingPdf('cv');
@@ -60,7 +62,7 @@ export function ApplyPackCard({
         contactLine: pack.tailored_cv.contactLine,
         jobTitle,
         company,
-        coverNote: pack.cover_note,
+        coverNote: editedCoverNote,
         whyThisRole: fields?.whyThisRole,
         smartAnswers: fields?.smartAnswers,
       });
@@ -97,7 +99,7 @@ export function ApplyPackCard({
   ].filter((f) => Boolean(f.value?.trim()));
 
   const handleCopyScript = () => {
-    const script = buildAutofillScript(fields, pack.tailored_cv.fullName, pack.cover_note);
+    const script = buildAutofillScript(fields, pack.tailored_cv.fullName, editedCoverNote);
     void copyText(`${id}-script`, script);
   };
 
@@ -106,7 +108,7 @@ export function ApplyPackCard({
       jobTitle,
       company,
       jobUrl,
-      pack,
+      pack: { ...pack, cover_note: editedCoverNote },
       createdAt: new Date().toISOString(),
     });
     void copyText(`${id}-json`, payload);
@@ -170,32 +172,50 @@ export function ApplyPackCard({
           )}
         </div>
 
-        {/* Cover Note */}
+        {/* Cover Note (Editable for Human Approval) */}
         <div>
           <div className="mb-1 flex items-center justify-between gap-2">
             <span className="text-[11px] font-semibold text-slate-300">
-              Cover Note (4 sentences)
+              Cover Note (Review &amp; Edit Before Using)
             </span>
-            <button
-              type="button"
-              onClick={() => copyText(`${id}-cover`, pack.cover_note)}
-              className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-400 hover:text-emerald-300"
-            >
-              {copiedKey === `${id}-cover` ? (
-                <>
-                  <Check className="h-3 w-3" />
-                  Copied
-                </>
-              ) : (
-                <>
-                  <Copy className="h-3 w-3" />
-                  Copy
-                </>
+            <div className="flex items-center gap-2.5">
+              {isCoverEdited && (
+                <button
+                  type="button"
+                  onClick={() => setEditedCoverNote(pack.cover_note)}
+                  className="text-[11px] font-medium text-slate-400 hover:text-slate-200"
+                >
+                  Reset
+                </button>
               )}
-            </button>
+              <button
+                type="button"
+                onClick={() => copyText(`${id}-cover`, editedCoverNote)}
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-400 hover:text-emerald-300"
+              >
+                {copiedKey === `${id}-cover` ? (
+                  <>
+                    <Check className="h-3 w-3" />
+                    Copied
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3 w-3" />
+                    Copy
+                  </>
+                )}
+              </button>
+            </div>
           </div>
-          <p className="rounded-lg border border-slate-800 bg-slate-950/60 p-2.5 text-xs leading-relaxed text-slate-200">
-            {pack.cover_note}
+          <textarea
+            value={editedCoverNote}
+            onChange={(e) => setEditedCoverNote(e.target.value)}
+            rows={4}
+            aria-label="Editable cover note"
+            className="w-full resize-y rounded-lg border border-slate-800 bg-slate-950/60 p-2.5 text-xs leading-relaxed text-slate-200 focus:border-emerald-500/70 focus:outline-none"
+          />
+          <p className="mt-1 text-[10px] text-slate-500">
+            Verify all AI-drafted facts match your experience before exporting PDF or submitting.
           </p>
         </div>
 

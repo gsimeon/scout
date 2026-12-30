@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
   _resetStoreForTests,
+  deleteUserBackendData,
   getAllJobs,
   getApplyPackById,
   getApplyPackQueue,
@@ -150,5 +151,59 @@ describe('backend store multi-user isolation', () => {
         createdAt: new Date().toISOString(),
       })
     ).toThrow(/ownerId/);
+  });
+
+  it('deletes only the specified owner records during account cleanup', () => {
+    upsertJobs([makeJob('job_a', 'gh:1', 'Role A')], 'user_a');
+    upsertJobs([makeJob('job_b', 'gh:2', 'Role B')], 'user_b');
+    recordApplyPack({
+      ownerId: 'user_a',
+      source: 'web',
+      status: 'ready',
+      jobTitle: 'Role A',
+      company: 'Acme',
+      jobUrl: 'https://example.com/a',
+      pack: makePack('Role A'),
+      createdAt: new Date().toISOString(),
+    });
+    recordApplyPack({
+      ownerId: 'user_b',
+      source: 'web',
+      status: 'ready',
+      jobTitle: 'Role B',
+      company: 'Beta',
+      jobUrl: 'https://example.com/b',
+      pack: makePack('Role B'),
+      createdAt: new Date().toISOString(),
+    });
+    const summary: HuntSummary = {
+      totalFetched: 2,
+      newScreened: 2,
+      safeVerified: 2,
+      flaggedOrRestricted: 0,
+      scamCount: 0,
+      restrictedRemoteCount: 0,
+      totalInPool: 1,
+      sources: [],
+      lastHuntAt: new Date().toISOString(),
+    };
+    setLastHuntSummary(summary, 'user_a');
+    setLastHuntSummary(summary, 'user_b');
+
+    const result = deleteUserBackendData('user_a');
+    expect(result).toEqual({
+      deletedJobs: 1,
+      deletedPacks: 1,
+      deletedSummary: true,
+    });
+
+    expect(getAllJobs('user_a')).toEqual([]);
+    expect(getApplyPackQueue('user_a')).toEqual([]);
+    expect(getLastHuntSummary('user_a')).toBeNull();
+
+    // User B remains completely intact
+    expect(getAllJobs('user_b').map((j) => j.id)).toEqual(['job_b']);
+    expect(getApplyPackQueue('user_b')).toHaveLength(1);
+    expect(getLastHuntSummary('user_b')?.totalFetched).toBe(2);
   });
 });

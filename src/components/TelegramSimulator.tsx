@@ -41,6 +41,8 @@ interface TelegramSimulatorProps {
   verifiedJobCount: number;
   onRequestHunt: () => void;
   externalJobRequest?: { job: JobRecord; requestId: number } | null;
+  clearCvSignal?: number;
+  clearAllSignal?: number;
 }
 
 type ChatMessage =
@@ -118,6 +120,8 @@ export function TelegramSimulator({
   verifiedJobCount,
   onRequestHunt,
   externalJobRequest,
+  clearCvSignal = 0,
+  clearAllSignal = 0,
 }: TelegramSimulatorProps) {
   const { user, authReady } = useFirebaseAuth();
   const [messages, setMessages] = useState<ChatMessage[]>(() => initialMessages());
@@ -303,6 +307,23 @@ export function TelegramSimulator({
     setInputText('');
     setBusyState('idle');
   };
+
+  const prevClearCvRef = useRef(clearCvSignal);
+  useEffect(() => {
+    if (clearCvSignal !== prevClearCvRef.current) {
+      prevClearCvRef.current = clearCvSignal;
+      setCvText('');
+      setCvLabel(null);
+    }
+  }, [clearCvSignal]);
+
+  const prevClearAllRef = useRef(clearAllSignal);
+  useEffect(() => {
+    if (clearAllSignal !== prevClearAllRef.current) {
+      prevClearAllRef.current = clearAllSignal;
+      resetChat();
+    }
+  }, [clearAllSignal]);
 
   const finishCvLoad = (text: string, label: string) => {
     setCvText(text);

@@ -10,12 +10,16 @@ export interface RateLimitOptions {
 }
 
 function defaultKeyGenerator(req: Request): string {
+  const userId = req.user?.uid?.trim();
+  if (userId) {
+    return `user:${userId}`;
+  }
   const forwarded = req.header('x-forwarded-for');
   if (forwarded) {
     const first = forwarded.split(',')[0]?.trim();
-    if (first) return first;
+    if (first) return `ip:${first}`;
   }
-  return req.ip || req.socket?.remoteAddress || 'unknown';
+  return `ip:${req.ip || req.socket?.remoteAddress || 'unknown'}`;
 }
 
 export function createRateLimiter(options: RateLimitOptions) {
