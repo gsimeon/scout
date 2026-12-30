@@ -171,6 +171,7 @@ async function screenJobsWithGemini(jobs: RawJob[]): Promise<Map<string, JobScre
       clean_summary:
         s.clean_summary?.trim() ||
         'Role details extracted from the original listing. Review the posting link for full requirements.',
+      verification_status: s.is_safe ? 'ai_screened' : 'unverified_flagged',
     });
   }
   return map;
@@ -227,14 +228,16 @@ export async function runHunt(params: {
       if (!screening) {
         return {
           ...raw,
-          is_safe: true,
-          scam_reason: null,
+          is_safe: false,
+          scam_reason:
+            'Automated screening incomplete — manual verification required before applying.',
           work_mode: raw.location.toLowerCase().includes('remote') ? 'remote' : 'onsite',
           eligibility_scope: raw.location.toLowerCase().includes('remote')
             ? 'global_remote'
             : 'local',
           location_zone: raw.location !== 'Not specified' ? raw.location : null,
           clean_summary: raw.description.slice(0, 220) || `${raw.title} at ${raw.company}.`,
+          verification_status: 'unverified_flagged',
           screenedAt: now,
           active: true,
         };
@@ -310,7 +313,9 @@ export async function runMatch(params: {
   includeRestricted?: boolean;
 }): Promise<MatchResponse> {
   const allJobs = getAllJobs();
-  const safeActive = allJobs.filter((job) => job.active && job.is_safe);
+  const safeActive = allJobs.filter(
+    (job) => job.active && job.is_safe && job.verification_status !== 'unverified_flagged'
+  );
 
   let filteredOutRestricted = false;
   let eligible = safeActive.filter((job) => {
@@ -582,14 +587,16 @@ async function screenAndBuildRecords(rawJobs: RawJob[]): Promise<JobRecord[]> {
     if (!screening) {
       return {
         ...raw,
-        is_safe: true,
-        scam_reason: null,
+        is_safe: false,
+        scam_reason:
+          'Automated screening incomplete — manual verification required before applying.',
         work_mode: raw.location.toLowerCase().includes('remote') ? 'remote' : 'onsite',
         eligibility_scope: raw.location.toLowerCase().includes('remote')
           ? 'global_remote'
           : 'local',
         location_zone: raw.location !== 'Not specified' ? raw.location : null,
         clean_summary: raw.description.slice(0, 220) || `${raw.title} at ${raw.company}.`,
+        verification_status: 'unverified_flagged',
         screenedAt: now,
         active: true,
       };

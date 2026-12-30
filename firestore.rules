@@ -1,0 +1,330 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    function isOptionalString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['ownerId', 'displayName', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'displayName', 'role', 'createdAt', 'updatedAt'])
+        && data.ownerId is string
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.displayName is string
+        && data.displayName.size() <= 120
+        && data.role == 'user'
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRejectionReasons(reasons) {
+      return reasons is list
+        && reasons.size() <= 40
+        && (reasons.size() == 0 || (reasons[0] is string && reasons[0].size() <= 200));
+    }
+
+    function isValidUserPrivateData(data, userId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'cvText',
+          'workModePreference',
+          'includeRestricted',
+          'translationTargetLanguage',
+          'rejectionReasons',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'email',
+          'cvText',
+          'cvLabel',
+          'workModePreference',
+          'includeRestricted',
+          'translationTargetLanguage',
+          'rejectionReasons',
+          'updatedAt'
+        ])
+        && data.ownerId is string
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isOptionalString(data, 'email', 254)
+        && data.cvText is string
+        && data.cvText.size() <= 30000
+        && isOptionalString(data, 'cvLabel', 200)
+        && data.workModePreference in ['remote', 'hybrid', 'any']
+        && data.includeRestricted is bool
+        && data.translationTargetLanguage is string
+        && data.translationTargetLanguage.size() <= 60
+        && isValidRejectionReasons(data.rejectionReasons)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidApplication(data, userId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'jobTitle',
+          'company',
+          'jobUrl',
+          'source',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'jobId',
+          'jobTitle',
+          'company',
+          'jobUrl',
+          'source',
+          'status',
+          'headline',
+          'coverNote',
+          'notes',
+          'appliedAt',
+          'interviewDate',
+          'followUpDate',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerId is string
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isOptionalString(data, 'jobId', 160)
+        && data.jobTitle is string
+        && data.jobTitle.size() >= 1
+        && data.jobTitle.size() <= 220
+        && data.company is string
+        && data.company.size() >= 1
+        && data.company.size() <= 160
+        && data.jobUrl is string
+        && data.jobUrl.size() <= 1000
+        && data.source in ['web', 'telegram', 'extension']
+        && data.status in ['saved', 'ready', 'applied', 'interview', 'offer', 'rejected']
+        && isOptionalString(data, 'headline', 280)
+        && isOptionalString(data, 'coverNote', 5000)
+        && isOptionalString(data, 'notes', 4000)
+        && isOptionalString(data, 'appliedAt', 64)
+        && isOptionalString(data, 'interviewDate', 64)
+        && isOptionalString(data, 'followUpDate', 64)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSavedJob(data, userId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'source',
+          'company',
+          'title',
+          'location',
+          'url',
+          'cleanSummary',
+          'workMode',
+          'eligibilityScope',
+          'verificationStatus',
+          'isSafe',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'source',
+          'company',
+          'title',
+          'location',
+          'url',
+          'cleanSummary',
+          'workMode',
+          'eligibilityScope',
+          'verificationStatus',
+          'isSafe',
+          'scamReason',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerId is string
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.source in ['greenhouse', 'lever', 'ashby', 'remotive', 'weworkremotely', 'jobicy', 'remoteok', 'arbeitnow', 'manual', 'web_search']
+        && data.company is string
+        && data.company.size() >= 1
+        && data.company.size() <= 160
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 220
+        && data.location is string
+        && data.location.size() <= 200
+        && data.url is string
+        && data.url.size() <= 1000
+        && data.cleanSummary is string
+        && data.cleanSummary.size() <= 1200
+        && data.workMode in ['remote', 'hybrid', 'onsite']
+        && data.eligibilityScope in ['global_remote', 'africa_friendly', 'restricted_remote', 'local']
+        && data.verificationStatus in ['verified', 'ai_screened', 'unverified_flagged']
+        && data.isSafe is bool
+        && isOptionalString(data, 'scamReason', 500)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && isOwner(adminId);
+      allow list: if false;
+      allow write: if false;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isVerifiedUser()
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isVerifiedUser()
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().role == existing().role
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']);
+      allow delete: if false;
+
+      match /private/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || isAdmin());
+        allow list: if false;
+        allow create: if isValidId(userId)
+          && isValidId(docId)
+          && docId == 'profile'
+          && isVerifiedUser()
+          && isOwner(userId)
+          && isValidUserPrivateData(incoming(), userId)
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidId(docId)
+          && docId == 'profile'
+          && isVerifiedUser()
+          && isOwner(userId)
+          && isValidUserPrivateData(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'email',
+            'cvText',
+            'cvLabel',
+            'workModePreference',
+            'includeRestricted',
+            'translationTargetLanguage',
+            'rejectionReasons',
+            'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(docId) && isVerifiedUser() && isOwner(userId);
+      }
+
+      match /applications/{applicationId} {
+        allow get: if isValidId(userId) && isValidId(applicationId) && (isOwner(userId) || isAdmin());
+        allow list: if (isOwner(userId) || isAdmin()) && resource.data.ownerId == userId;
+        allow create: if isValidId(userId)
+          && isValidId(applicationId)
+          && isVerifiedUser()
+          && isOwner(userId)
+          && isValidApplication(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidId(applicationId)
+          && isVerifiedUser()
+          && isOwner(userId)
+          && isValidApplication(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status',
+            'notes',
+            'appliedAt',
+            'interviewDate',
+            'followUpDate',
+            'headline',
+            'coverNote',
+            'updatedAt'
+          ]);
+        allow delete: if isValidId(userId)
+          && isValidId(applicationId)
+          && isVerifiedUser()
+          && isOwner(userId);
+      }
+
+      match /savedJobs/{jobId} {
+        allow get: if isValidId(userId) && isValidId(jobId) && (isOwner(userId) || isAdmin());
+        allow list: if (isOwner(userId) || isAdmin()) && resource.data.ownerId == userId;
+        allow create: if isValidId(userId)
+          && isValidId(jobId)
+          && isVerifiedUser()
+          && isOwner(userId)
+          && isValidSavedJob(incoming(), userId)
+          && incoming().verificationStatus != 'verified'
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidId(jobId)
+          && isVerifiedUser()
+          && isOwner(userId)
+          && isValidSavedJob(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().verificationStatus == existing().verificationStatus
+          && incoming().isSafe == existing().isSafe
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'cleanSummary',
+            'scamReason',
+            'updatedAt'
+          ]);
+        allow delete: if isValidId(userId)
+          && isValidId(jobId)
+          && isVerifiedUser()
+          && isOwner(userId);
+      }
+    }
+  }
+}

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Check, Copy, ExternalLink, Webhook, X } from 'lucide-react';
+import { apiFetch } from '../lib/apiClient.ts';
 
 interface WebhookModalProps {
   open: boolean;
@@ -74,7 +75,7 @@ export function WebhookModal({ open, onClose, telegramConfigured }: WebhookModal
   const togglePolling = async (action: 'start' | 'stop') => {
     setToggling(true);
     try {
-      const res = await fetch('/api/telegram/polling', {
+      const res = await apiFetch('/api/telegram/polling', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action }),
@@ -157,7 +158,7 @@ export function WebhookModal({ open, onClose, telegramConfigured }: WebhookModal
                   ? 'Checking...'
                   : webhookSecretConfigured
                     ? 'TELEGRAM_WEBHOOK_SECRET set'
-                    : 'Not set (recommended)'}
+                    : 'Required in production'}
               </span>
             </div>
             <div className="flex items-center justify-between px-4 py-2.5">

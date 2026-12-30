@@ -44,6 +44,7 @@ import {
   webSearchSchema,
 } from './schemas.ts';
 import { createRateLimiter } from './middleware/rateLimit.ts';
+import { requireAuthenticatedUser } from './auth.ts';
 
 const huntLimiter = createRateLimiter({
   windowMs: 5 * 60 * 1000,
@@ -146,11 +147,12 @@ export function createApiApp(): Express {
     res.json({
       ok: true,
       telegramConfigured: Boolean(process.env.TELEGRAM_BOT_TOKEN?.trim()),
+      firebaseAuthConfigured: true,
       runtime: process.env.VERCEL ? 'vercel-serverless' : 'node',
     });
   });
 
-  app.get('/api/jobs', requireAccessToken, (_req, res) => {
+  app.get('/api/jobs', requireAuthenticatedUser, (_req, res) => {
     const jobs = getAllJobs();
     const summary = getLastHuntSummary();
     res.json({
@@ -160,7 +162,7 @@ export function createApiApp(): Express {
     });
   });
 
-  app.post('/api/hunt', huntLimiter, async (req, res) => {
+  app.post('/api/hunt', requireAuthenticatedUser, huntLimiter, async (req, res) => {
     const parsed = huntSchema.safeParse(req.body ?? {});
     if (!parsed.success) {
       res.status(400).json({ error: 'Invalid hunt parameters.' });
@@ -177,7 +179,7 @@ export function createApiApp(): Express {
     }
   });
 
-  app.post('/api/hunt/manual', manualJobLimiter, async (req, res) => {
+  app.post('/api/hunt/manual', requireAuthenticatedUser, manualJobLimiter, async (req, res) => {
     const parsed = manualJobSchema.safeParse(req.body ?? {});
     if (!parsed.success) {
       const msg = parsed.error.issues[0]?.message || 'Invalid manual job submission.';
@@ -195,7 +197,7 @@ export function createApiApp(): Express {
     }
   });
 
-  app.post('/api/hunt/web-search', webSearchLimiter, async (req, res) => {
+  app.post('/api/hunt/web-search', requireAuthenticatedUser, webSearchLimiter, async (req, res) => {
     const parsed = webSearchSchema.safeParse(req.body ?? {});
     if (!parsed.success) {
       const msg = parsed.error.issues[0]?.message || 'Invalid web search request.';
@@ -213,7 +215,7 @@ export function createApiApp(): Express {
     }
   });
 
-  app.post('/api/match', matchLimiter, async (req, res) => {
+  app.post('/api/match', requireAuthenticatedUser, matchLimiter, async (req, res) => {
     const parsed = matchSchema.safeParse(req.body ?? {});
     if (!parsed.success) {
       const msg = parsed.error.issues[0]?.message || 'Invalid match request.';
@@ -231,7 +233,7 @@ export function createApiApp(): Express {
     }
   });
 
-  app.post('/api/apply-pack', applyPackLimiter, async (req, res) => {
+  app.post('/api/apply-pack', requireAuthenticatedUser, applyPackLimiter, async (req, res) => {
     const parsed = applyPackSchema.safeParse(req.body ?? {});
     if (!parsed.success) {
       res.status(400).json({ error: 'Invalid apply pack request.' });
@@ -284,16 +286,16 @@ export function createApiApp(): Express {
     res.json({ pack: updated, telegramNotified });
   };
 
-  app.get('/api/packs', requireAccessToken, (_req, res) => {
+  app.get('/api/packs', requireAuthenticatedUser, (_req, res) => {
     res.json({ queue: getApplyPackQueue() });
   });
-  app.post('/api/packs/mark-applied', requireAccessToken, handleMarkApplied);
+  app.post('/api/packs/mark-applied', requireAuthenticatedUser, handleMarkApplied);
 
-  app.get('/api/extension/latest-pack', requireAccessToken, handleGetLatestPack);
+  app.get('/api/extension/latest-pack', requireAuthenticatedUser, handleGetLatestPack);
   app.get('/api/extension/download', handleDownloadExtensionZip);
-  app.post('/api/extension/mark-applied', requireAccessToken, handleMarkApplied);
+  app.post('/api/extension/mark-applied', requireAuthenticatedUser, handleMarkApplied);
 
-  app.post('/api/parse-cv', parseCvLimiter, async (req, res) => {
+  app.post('/api/parse-cv', requireAuthenticatedUser, parseCvLimiter, async (req, res) => {
     const parsed = parseCvSchema.safeParse(req.body ?? {});
     if (!parsed.success) {
       res.status(400).json({ error: 'Invalid CV file payload.' });
@@ -337,7 +339,7 @@ export function createApiApp(): Express {
     });
   });
 
-  app.post('/api/telegram/polling', requireAccessToken, async (req, res) => {
+  app.post('/api/telegram/polling', requireAuthenticatedUser, async (req, res) => {
     const action = req.body?.action;
     if (action === 'stop') {
       res.json({ polling: stopTelegramPolling() });
@@ -351,7 +353,7 @@ export function createApiApp(): Express {
     res.status(400).json({ error: 'Use action "start" or "stop".' });
   });
 
-  app.post('/api/interview/start', interviewLimiter, async (req, res) => {
+  app.post('/api/interview/start', requireAuthenticatedUser, interviewLimiter, async (req, res) => {
     const parsed = interviewStartSchema.safeParse(req.body ?? {});
     if (!parsed.success) {
       const msg = parsed.error.issues[0]?.message || 'Invalid interview start request.';
@@ -369,7 +371,7 @@ export function createApiApp(): Express {
     }
   });
 
-  app.post('/api/interview/answer', interviewLimiter, async (req, res) => {
+  app.post('/api/interview/answer', requireAuthenticatedUser, interviewLimiter, async (req, res) => {
     const parsed = interviewAnswerSchema.safeParse(req.body ?? {});
     if (!parsed.success) {
       const msg = parsed.error.issues[0]?.message || 'Invalid interview answer payload.';
@@ -387,7 +389,7 @@ export function createApiApp(): Express {
     }
   });
 
-  app.post('/api/voice/translate', voiceTranslateLimiter, async (req, res) => {
+  app.post('/api/voice/translate', requireAuthenticatedUser, voiceTranslateLimiter, async (req, res) => {
     const parsed = voiceTranslateSchema.safeParse(req.body ?? {});
     if (!parsed.success) {
       const msg = parsed.error.issues[0]?.message || 'Invalid voice translation payload.';

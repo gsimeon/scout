@@ -82,22 +82,30 @@ const MAX_CHATS_PER_ALERT_RUN = 10;
 const lastTelegramHuntByChat = new Map<string, number>();
 let warnedMissingWebhookSecret = false;
 
-function verifyTelegramSecret(req: Request): boolean {
+export function isProductionRuntime(): boolean {
+  return Boolean(process.env.VERCEL || process.env.NODE_ENV === 'production');
+}
+
+export function verifyTelegramSecret(req: Request): 'ok' | 'missing_secret' | 'invalid' {
   const configured = process.env.TELEGRAM_WEBHOOK_SECRET?.trim();
   if (!configured) {
-    if (process.env.VERCEL && !warnedMissingWebhookSecret) {
-      warnedMissingWebhookSecret = true;
-      console.warn(
-        'TELEGRAM_WEBHOOK_SECRET is not set. Configure it in Vercel env vars and pass secret_token to Telegram setWebhook to authenticate incoming webhook requests.'
-      );
+    if (isProductionRuntime()) {
+      if (!warnedMissingWebhookSecret) {
+        warnedMissingWebhookSecret = true;
+        console.error(
+          'TELEGRAM_WEBHOOK_SECRET is not set in production. Rejecting webhook requests until configured.'
+        );
+      }
+      return 'missing_secret';
     }
-    return true;
+    return 'ok';
   }
   const header = req.header('x-telegram-bot-api-secret-token')?.trim() ?? '';
+  if (!header) return 'invalid';
   const a = Buffer.from(configured, 'utf8');
   const b = Buffer.from(header, 'utf8');
-  if (a.length !== b.length) return false;
-  return crypto.timingSafeEqual(a, b);
+  if (a.length !== b.length) return 'invalid';
+  return crypto.timingSafeEqual(a, b) ? 'ok' : 'invalid';
 }
 
 async function telegramApiCall(method: string, body: Record<string, unknown>): Promise<unknown> {
@@ -1212,7 +1220,15 @@ export async function processTelegramUpdate(update: TelegramUpdate): Promise<voi
 }
 
 export async function handleTelegramWebhook(req: Request, res: Response): Promise<void> {
-  if (!verifyTelegramSecret(req)) {
+  const secretStatus = verifyTelegramSecret(req);
+  if (secretStatus === 'missing_secret') {
+    res.status(503).json({
+      ok: false,
+      error: 'TELEGRAM_WEBHOOK_SECRET is required in production before accepting webhook requests.',
+    });
+    return;
+  }
+  if (secretStatus !== 'ok') {
     res.status(401).json({ ok: false, error: 'Invalid Telegram webhook secret.' });
     return;
   }

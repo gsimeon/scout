@@ -27,6 +27,13 @@ import type {
   WorkModePreference,
 } from '../../shared/types.ts';
 import { SAMPLE_PROFESSIONAL_CV } from '../lib/sampleCv.ts';
+import { apiFetch } from '../lib/apiClient.ts';
+import { useFirebaseAuth } from '../contexts/FirebaseContext.tsx';
+import {
+  loadUserPrivateData,
+  saveUserPrivateData,
+  upsertApplication,
+} from '../lib/firestoreStore.ts';
 import { ApplyPackCard } from './ApplyPackCard.tsx';
 import { ScoutLogo } from './ScoutLogo.tsx';
 
@@ -112,6 +119,7 @@ export function TelegramSimulator({
   onRequestHunt,
   externalJobRequest,
 }: TelegramSimulatorProps) {
+  const { user, authReady } = useFirebaseAuth();
   const [messages, setMessages] = useState<ChatMessage[]>(() => initialMessages());
   const [cvText, setCvText] = useState('');
   const [cvLabel, setCvLabel] = useState<string | null>(null);
@@ -174,6 +182,55 @@ export function TelegramSimulator({
   useEffect(() => {
     scrollEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [messages, busyState]);
+
+  // Restore saved CV & preferences from Firestore when user signs in
+  useEffect(() => {
+    if (!authReady || !user) return;
+    let active = true;
+    (async () => {
+      try {
+        const profile = await loadUserPrivateData(user.uid);
+        if (!active || !profile) return;
+        if (profile.cvText) setCvText(profile.cvText);
+        if (profile.cvLabel) setCvLabel(profile.cvLabel);
+        if (profile.workModePreference) setWorkMode(profile.workModePreference);
+        if (typeof profile.includeRestricted === 'boolean') {
+          setIncludeRestricted(profile.includeRestricted);
+        }
+        if (profile.translationTargetLanguage) {
+          setTranslationTargetLanguage(profile.translationTargetLanguage);
+        }
+        if (Array.isArray(profile.rejectionReasons) && profile.rejectionReasons.length > 0) {
+          setRejectionHistory(
+            profile.rejectionReasons.map((reason, idx) => ({
+              jobId: `saved_${idx}`,
+              jobTitle: 'Saved feedback',
+              company: '',
+              reason,
+              createdAt: new Date().toISOString(),
+            }))
+          );
+        }
+      } catch (err) {
+        console.warn('Could not load saved profile:', err instanceof Error ? err.message : err);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [authReady, user]);
+
+  const persistPrivatePatch = (
+    patch: Parameters<typeof saveUserPrivateData>[1]
+  ) => {
+    if (!user) return;
+    void saveUserPrivateData(user.uid, {
+      ...(user.email ? { email: user.email } : {}),
+      ...patch,
+    }).catch((err) => {
+      console.warn('Could not save profile to Firestore:', err instanceof Error ? err.message : err);
+    });
+  };
 
   const lastExternalIdRef = useRef<number>(0);
   useEffect(() => {
@@ -250,6 +307,7 @@ export function TelegramSimulator({
   const finishCvLoad = (text: string, label: string) => {
     setCvText(text);
     setCvLabel(label);
+    persistPrivatePatch({ cvText: text, cvLabel: label });
     appendMessage({
       id: makeId(),
       sender: 'user',
@@ -317,7 +375,7 @@ export function TelegramSimulator({
         }
         const base64Data = btoa(binary);
 
-        const res = await fetch('/api/parse-cv', {
+        const res = await apiFetch('/api/parse-cv', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -347,6 +405,7 @@ export function TelegramSimulator({
 
   const handleSelectMode = (mode: WorkModePreference) => {
     setWorkMode(mode);
+    persistPrivatePatch({ workModePreference: mode });
     const chosen = MODE_OPTIONS.find((m) => m.value === mode)?.label ?? mode;
     appendMessage({
       id: makeId(),
@@ -398,7 +457,7 @@ export function TelegramSimulator({
     setBusyState('matching');
     try {
       const reasons = rejectionHistory.map((r) => `${r.reason} (${r.jobTitle} at ${r.company})`);
-      const res = await fetch('/api/match', {
+      const res = await apiFetch('/api/match', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -450,16 +509,20 @@ export function TelegramSimulator({
   const handleRejectReason = (match: MatchItem, reason: string) => {
     setRejectingJobId(null);
     setRejectedJobMap((prev) => ({ ...prev, [match.job_id]: reason }));
-    setRejectionHistory((prev) => [
-      ...prev,
-      {
-        jobId: match.job_id,
-        jobTitle: match.job.title,
-        company: match.job.company,
-        reason,
-        createdAt: new Date().toISOString(),
-      },
-    ]);
+    const nextEntry: RejectionFeedback = {
+      jobId: match.job_id,
+      jobTitle: match.job.title,
+      company: match.job.company,
+      reason,
+      createdAt: new Date().toISOString(),
+    };
+    const nextHistory = [...rejectionHistory, nextEntry];
+    setRejectionHistory(nextHistory);
+    persistPrivatePatch({
+      rejectionReasons: nextHistory.map((r) =>
+        r.company ? `${r.reason} (${r.jobTitle} at ${r.company})` : r.reason
+      ),
+    });
     appendMessage({
       id: makeId(),
       sender: 'bot',
@@ -515,7 +578,7 @@ export function TelegramSimulator({
     try {
       let res: Response;
       try {
-        res = await fetch('/api/apply-pack', {
+        res = await apiFetch('/api/apply-pack', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: payload,
@@ -523,7 +586,7 @@ export function TelegramSimulator({
       } catch (firstNetErr) {
         // Retry once after a brief pause in case the server just restarted
         await new Promise((r) => window.setTimeout(r, 900));
-        res = await fetch('/api/apply-pack', {
+        res = await apiFetch('/api/apply-pack', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: payload,
@@ -538,6 +601,20 @@ export function TelegramSimulator({
       }
 
       setPendingApply(null);
+      if (user) {
+        void upsertApplication(user.uid, {
+          jobId: match.job.id,
+          jobTitle: match.job.title,
+          company: match.job.company,
+          jobUrl: match.job.url,
+          source: 'web',
+          status: 'ready',
+          headline: data.tailored_cv.headline,
+          coverNote: data.cover_note,
+        }).catch((err) => {
+          console.warn('Could not save application to Firestore:', err instanceof Error ? err.message : err);
+        });
+      }
       appendMessage({
         id: makeId(),
         sender: 'bot',
@@ -615,7 +692,7 @@ export function TelegramSimulator({
       time: nowTime(),
     });
     try {
-      const res = await fetch('/api/interview/start', {
+      const res = await apiFetch('/api/interview/start', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -670,7 +747,7 @@ export function TelegramSimulator({
     if (!activeInterview) return;
     setBusyState('interview');
     try {
-      const res = await fetch('/api/interview/answer', {
+      const res = await apiFetch('/api/interview/answer', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -743,7 +820,7 @@ export function TelegramSimulator({
   const submitVoiceTranslation = async (audioBase64: string, audioMimeType: string) => {
     setBusyState('translating');
     try {
-      const res = await fetch('/api/voice/translate', {
+      const res = await apiFetch('/api/voice/translate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -859,7 +936,7 @@ export function TelegramSimulator({
   const handlePastedJobUrl = async (jobUrl: string) => {
     setBusyState('fetching');
     try {
-      const res = await fetch('/api/hunt/manual', {
+      const res = await apiFetch('/api/hunt/manual', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ url: jobUrl }),
@@ -889,7 +966,7 @@ export function TelegramSimulator({
         return;
       }
       setBusyState('drafting');
-      const packRes = await fetch('/api/apply-pack', {
+      const packRes = await apiFetch('/api/apply-pack', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -909,6 +986,20 @@ export function TelegramSimulator({
       const pack = (await packRes.json()) as ApplyPackResponse & { error?: string };
       if (!packRes.ok || !pack.tailored_cv || !pack.cover_note) {
         throw new Error(pack.error || 'Could not draft cover letter pack.');
+      }
+      if (user) {
+        void upsertApplication(user.uid, {
+          jobId: job.id,
+          jobTitle: job.title,
+          company: job.company,
+          jobUrl: job.url,
+          source: 'web',
+          status: 'ready',
+          headline: pack.tailored_cv.headline,
+          coverNote: pack.cover_note,
+        }).catch((err) => {
+          console.warn('Could not save application to Firestore:', err instanceof Error ? err.message : err);
+        });
       }
       appendMessage({
         id: makeId(),
@@ -979,6 +1070,7 @@ export function TelegramSimulator({
       if (requested) {
         const cleanLang = requested.slice(0, 40);
         setTranslationTargetLanguage(cleanLang);
+        persistPrivatePatch({ translationTargetLanguage: cleanLang });
         appendMessage({
           id: makeId(),
           sender: 'bot',
@@ -1035,7 +1127,13 @@ export function TelegramSimulator({
   };
 
   const removeRejection = (index: number) => {
-    setRejectionHistory((prev) => prev.filter((_, idx) => idx !== index));
+    const nextHistory = rejectionHistory.filter((_, idx) => idx !== index);
+    setRejectionHistory(nextHistory);
+    persistPrivatePatch({
+      rejectionReasons: nextHistory.map((r) =>
+        r.company ? `${r.reason} (${r.jobTitle} at ${r.company})` : r.reason
+      ),
+    });
   };
 
   return (
@@ -1195,7 +1293,11 @@ export function TelegramSimulator({
                         <input
                           type="checkbox"
                           checked={includeRestricted}
-                          onChange={(e) => setIncludeRestricted(e.target.checked)}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            setIncludeRestricted(checked);
+                            persistPrivatePatch({ includeRestricted: checked });
+                          }}
                           className="h-3.5 w-3.5 rounded border-slate-700 bg-slate-900 accent-emerald-500"
                         />
                         Include country-restricted remote roles

@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type express from 'express';
 import { buildCoverLetterPdfBuffer, buildTailoredCvPdfBuffer } from '../server/services/pdf.ts';
@@ -9,6 +11,8 @@ import {
   sanitizeErrorMessage,
 } from '../server/services/telegramHelpers.ts';
 import { requireAccessToken } from '../server/app.ts';
+import { requireAuthenticatedUser } from '../server/auth.ts';
+import { verifyTelegramSecret } from '../server/routes/telegram.ts';
 import type { AlertPreferences, JobRecord, TailoredCV } from '../shared/types.ts';
 
 function makeJob(overrides: Partial<JobRecord> = {}): JobRecord {
@@ -235,5 +239,69 @@ describe('SCOUT_ACCESS_TOKEN middleware', () => {
       nextHeader
     );
     expect(nextHeader).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('production security safeguards', () => {
+  const originalWebhookSecret = process.env.TELEGRAM_WEBHOOK_SECRET;
+  const originalVercel = process.env.VERCEL;
+  const originalNodeEnv = process.env.NODE_ENV;
+  const originalAccessToken = process.env.SCOUT_ACCESS_TOKEN;
+
+  afterEach(() => {
+    if (originalWebhookSecret === undefined) delete process.env.TELEGRAM_WEBHOOK_SECRET;
+    else process.env.TELEGRAM_WEBHOOK_SECRET = originalWebhookSecret;
+    if (originalVercel === undefined) delete process.env.VERCEL;
+    else process.env.VERCEL = originalVercel;
+    if (originalNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = originalNodeEnv;
+    if (originalAccessToken === undefined) delete process.env.SCOUT_ACCESS_TOKEN;
+    else process.env.SCOUT_ACCESS_TOKEN = originalAccessToken;
+  });
+
+  it('fails closed when TELEGRAM_WEBHOOK_SECRET is unset in production', () => {
+    delete process.env.TELEGRAM_WEBHOOK_SECRET;
+    process.env.VERCEL = '1';
+    expect(verifyTelegramSecret(makeMockReq())).toBe('missing_secret');
+  });
+
+  it('rejects wrong or missing Telegram webhook secret header and accepts matching token', () => {
+    process.env.TELEGRAM_WEBHOOK_SECRET = 'tg-secret-123';
+    process.env.NODE_ENV = 'production';
+    expect(verifyTelegramSecret(makeMockReq())).toBe('invalid');
+    expect(
+      verifyTelegramSecret(makeMockReq({ 'x-telegram-bot-api-secret-token': 'wrong' }))
+    ).toBe('invalid');
+    expect(
+      verifyTelegramSecret(makeMockReq({ 'x-telegram-bot-api-secret-token': 'tg-secret-123' }))
+    ).toBe('ok');
+  });
+
+  it('rejects unauthenticated requests on requireAuthenticatedUser when no token is provided', async () => {
+    delete process.env.SCOUT_ACCESS_TOKEN;
+    const next = vi.fn();
+    const { res, statusMock } = makeMockRes();
+    await requireAuthenticatedUser(makeMockReq(), res, next);
+    expect(statusMock).toHaveBeenCalledWith(401);
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it('accepts explicitly configured SCOUT_ACCESS_TOKEN on requireAuthenticatedUser', async () => {
+    process.env.SCOUT_ACCESS_TOKEN = 'ext-sync-token';
+    const next = vi.fn();
+    const { res, statusMock } = makeMockRes();
+    await requireAuthenticatedUser(makeMockReq({ 'x-scout-token': 'ext-sync-token' }), res, next);
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(statusMock).not.toHaveBeenCalled();
+  });
+
+  it('keeps missing-screening fallbacks fail-closed in server/services/scout.ts', () => {
+    const scoutCode = fs.readFileSync(
+      path.resolve(process.cwd(), 'server/services/scout.ts'),
+      'utf8'
+    );
+    expect(scoutCode).not.toMatch(/if\s*\(!screening\)\s*\{[\s\S]{0,200}is_safe:\s*true/);
+    expect(scoutCode).toContain("verification_status: 'unverified_flagged'");
+    expect(scoutCode).toContain("verification_status: s.is_safe ? 'ai_screened' : 'unverified_flagged'");
   });
 });

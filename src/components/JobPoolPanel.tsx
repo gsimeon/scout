@@ -25,6 +25,7 @@ import type {
   WebSearchResponse,
   WorkMode,
 } from '../../shared/types.ts';
+import { apiFetch } from '../lib/apiClient.ts';
 
 interface JobPoolPanelProps {
   jobs: JobRecord[];
@@ -197,7 +198,7 @@ export function JobPoolPanel({
     setManualBusy(true);
     setManualFeedback(null);
     try {
-      const res = await fetch('/api/hunt/manual', {
+      const res = await apiFetch('/api/hunt/manual', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -243,7 +244,7 @@ export function JobPoolPanel({
     setWebError(null);
     setWebNote(null);
     try {
-      const res = await fetch('/api/hunt/web-search', {
+      const res = await apiFetch('/api/hunt/web-search', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -710,8 +711,11 @@ export function JobPoolPanel({
           <ul className="divide-y divide-slate-800/75">
             {filteredJobs.map((job) => {
               const safeHref = getSafeHref(job.url);
-              const isScam = !job.is_safe;
-              const isRestricted = job.is_safe && job.eligibility_scope === 'restricted_remote';
+              const isUnverified = job.verification_status === 'unverified_flagged';
+              const isScam = !job.is_safe || isUnverified;
+              const isServerVerified = job.is_safe && job.verification_status === 'verified';
+              const isRestricted =
+                !isScam && job.eligibility_scope === 'restricted_remote';
 
               return (
                 <li
@@ -728,23 +732,32 @@ export function JobPoolPanel({
                               ? 'bg-red-500/15 text-red-300'
                               : isRestricted
                                 ? 'bg-amber-500/15 text-amber-300'
-                                : 'bg-emerald-500/15 text-emerald-300'
+                                : isServerVerified
+                                  ? 'bg-emerald-500/20 text-emerald-200'
+                                  : 'bg-sky-500/15 text-sky-300'
                           }`}
                         >
                           {isScam ? (
                             <>
                               <ShieldAlert className="h-3 w-3" />
-                              Flagged
+                              {isUnverified && job.scam_reason?.includes('incomplete')
+                                ? 'Unverified / Flagged'
+                                : 'Flagged'}
                             </>
                           ) : isRestricted ? (
                             <>
                               <AlertTriangle className="h-3 w-3" />
                               Restricted Remote
                             </>
+                          ) : isServerVerified ? (
+                            <>
+                              <ShieldCheck className="h-3 w-3" />
+                              Verified
+                            </>
                           ) : (
                             <>
                               <ShieldCheck className="h-3 w-3" />
-                              Verified Safe
+                              AI-Screened
                             </>
                           )}
                         </span>

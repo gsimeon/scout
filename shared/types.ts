@@ -38,6 +38,16 @@ export type EligibilityScope =
 
 export type WorkModePreference = 'remote' | 'hybrid' | 'any';
 
+export type VerificationStatus = 'verified' | 'ai_screened' | 'unverified_flagged';
+
+export type ApplicationStatus =
+  | 'saved'
+  | 'ready'
+  | 'applied'
+  | 'interview'
+  | 'offer'
+  | 'rejected';
+
 export interface RawJob {
   id: string;
   dedupeKey: string;
@@ -59,6 +69,7 @@ export interface JobScreening {
   eligibility_scope: EligibilityScope;
   location_zone: string | null;
   clean_summary: string;
+  verification_status?: VerificationStatus;
 }
 
 export interface JobRecord extends RawJob, JobScreening {

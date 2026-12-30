@@ -1,0 +1,252 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Publicly scoped account metadata for an authenticated Scout user (no PII such as phone or CV text).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "displayName", "role", "createdAt", "updatedAt"]
+    },
+    "UserPrivateData": {
+      "title": "UserPrivateData",
+      "description": "Strictly owner-only private CV text, work-mode preferences, rejection feedback, and translation target language.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 254
+        },
+        "cvText": {
+          "type": "string",
+          "maxLength": 30000
+        },
+        "cvLabel": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "workModePreference": {
+          "type": "string",
+          "enum": ["remote", "hybrid", "any"]
+        },
+        "includeRestricted": {
+          "type": "boolean"
+        },
+        "translationTargetLanguage": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "rejectionReasons": {
+          "type": "array",
+          "description": "Up to 40 short rejection feedback entries."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "cvText", "workModePreference", "includeRestricted", "translationTargetLanguage", "rejectionReasons", "updatedAt"]
+    },
+    "ApplicationRecord": {
+      "title": "ApplicationRecord",
+      "description": "User-owned job application tracker item with status lifecycle, dates, source, and private notes.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "jobId": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "jobTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 220
+        },
+        "company": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "jobUrl": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "source": {
+          "type": "string",
+          "enum": ["web", "telegram", "extension"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["saved", "ready", "applied", "interview", "offer", "rejected"]
+        },
+        "headline": {
+          "type": "string",
+          "maxLength": 280
+        },
+        "coverNote": {
+          "type": "string",
+          "maxLength": 5000
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 4000
+        },
+        "appliedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "interviewDate": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "followUpDate": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "jobTitle", "company", "jobUrl", "source", "status", "createdAt", "updatedAt"]
+    },
+    "SavedJobRecord": {
+      "title": "SavedJobRecord",
+      "description": "User-isolated saved or screened job listing with fail-closed verification status.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "source": {
+          "type": "string",
+          "enum": ["greenhouse", "lever", "ashby", "remotive", "weworkremotely", "jobicy", "remoteok", "arbeitnow", "manual", "web_search"]
+        },
+        "company": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 220
+        },
+        "location": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "url": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "cleanSummary": {
+          "type": "string",
+          "maxLength": 1200
+        },
+        "workMode": {
+          "type": "string",
+          "enum": ["remote", "hybrid", "onsite"]
+        },
+        "eligibilityScope": {
+          "type": "string",
+          "enum": ["global_remote", "africa_friendly", "restricted_remote", "local"]
+        },
+        "verificationStatus": {
+          "type": "string",
+          "enum": ["verified", "ai_screened", "unverified_flagged"]
+        },
+        "isSafe": {
+          "type": "boolean"
+        },
+        "scamReason": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "source", "company", "title", "location", "url", "cleanSummary", "workMode", "eligibilityScope", "verificationStatus", "isSafe", "createdAt", "updatedAt"]
+    },
+    "AdminMarker": {
+      "title": "AdminMarker",
+      "description": "Server-managed administrator membership marker; never writable from client SDKs.",
+      "type": "object",
+      "properties": {
+        "grantedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["grantedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "UserProfile" },
+      "description": "Per-user account metadata document."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "UserPrivateData" },
+      "description": "Strictly owner-only private CV, email, and preferences."
+    },
+    "/users/{userId}/applications/{applicationId}": {
+      "schema": { "$ref": "ApplicationRecord" },
+      "description": "User-isolated job application tracker records."
+    },
+    "/users/{userId}/savedJobs/{jobId}": {
+      "schema": { "$ref": "SavedJobRecord" },
+      "description": "User-isolated saved/screened jobs."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "AdminMarker" },
+      "description": "Read-only admin membership documents."
+    }
+  }
+}

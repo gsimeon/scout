@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { LogIn, LogOut } from 'lucide-react';
 import type {
   HuntResponse,
   HuntSummary,
@@ -12,8 +13,13 @@ import { JobPoolPanel } from './components/JobPoolPanel.tsx';
 import { ScoutLogo } from './components/ScoutLogo.tsx';
 import { TelegramSimulator } from './components/TelegramSimulator.tsx';
 import { WebhookModal } from './components/WebhookModal.tsx';
+import { useFirebaseAuth } from './contexts/FirebaseContext.tsx';
+import { apiFetch } from './lib/apiClient.ts';
+import { listSavedJobs, saveJobsBatch, toSafeFirestoreId } from './lib/firestoreStore.ts';
 
 export default function App() {
+  const { user, authReady, signingIn, authError, signInWithGoogle, signOutUser } = useFirebaseAuth();
+
   const [jobs, setJobs] = useState<JobRecord[]>([]);
   const [summary, setSummary] = useState<HuntSummary | null>(null);
   const [telegramConfigured, setTelegramConfigured] = useState(false);
@@ -34,19 +40,19 @@ export default function App() {
     requestId: number;
   } | null>(null);
 
+  const savedJobIdsRef = useRef<Set<string>>(new Set());
+
+  // Load Telegram status publicly on mount
   useEffect(() => {
     let active = true;
     (async () => {
       try {
-        const res = await fetch('/api/jobs');
+        const res = await fetch('/api/health');
         if (!res.ok) return;
-        const data = (await res.json()) as JobsPoolResponse;
-        if (!active) return;
-        setJobs(Array.isArray(data.jobs) ? data.jobs : []);
-        setSummary(data.summary ?? null);
-        setTelegramConfigured(Boolean(data.telegramConfigured));
+        const data = (await res.json()) as { telegramConfigured?: boolean };
+        if (active) setTelegramConfigured(Boolean(data.telegramConfigured));
       } catch {
-        // Initial load stays empty until user runs a hunt
+        // Ignore transient health check failure
       }
     })();
     return () => {
@@ -54,12 +60,76 @@ export default function App() {
     };
   }, []);
 
+  // Load saved jobs from Firestore and current in-memory pool when authenticated
+  useEffect(() => {
+    if (!authReady) return;
+    if (!user) {
+      savedJobIdsRef.current = new Set();
+      setJobs([]);
+      setSummary(null);
+      return;
+    }
+
+    let active = true;
+    (async () => {
+      const mergedMap = new Map<string, JobRecord>();
+      try {
+        const storedJobs = await listSavedJobs(user.uid);
+        if (!active) return;
+        savedJobIdsRef.current = new Set(storedJobs.map((j) => toSafeFirestoreId(j.id, 'job')));
+        for (const j of storedJobs) mergedMap.set(j.id, j);
+      } catch (err) {
+        console.warn('Unable to load saved jobs from Firestore:', err instanceof Error ? err.message : err);
+      }
+
+      try {
+        const res = await apiFetch('/api/jobs');
+        if (!res.ok) {
+          if (active && mergedMap.size > 0) setJobs(Array.from(mergedMap.values()));
+          return;
+        }
+        const data = (await res.json()) as JobsPoolResponse;
+        if (!active) return;
+        for (const j of Array.isArray(data.jobs) ? data.jobs : []) {
+          mergedMap.set(j.id, j);
+        }
+        setJobs(Array.from(mergedMap.values()));
+        setSummary(data.summary ?? null);
+        setTelegramConfigured(Boolean(data.telegramConfigured));
+      } catch {
+        if (active && mergedMap.size > 0) setJobs(Array.from(mergedMap.values()));
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [authReady, user]);
+
+  const persistNewJobs = useCallback(
+    async (incoming: JobRecord[]) => {
+      if (!user || incoming.length === 0) return;
+      try {
+        await saveJobsBatch(user.uid, incoming, savedJobIdsRef.current);
+        for (const job of incoming) {
+          savedJobIdsRef.current.add(toSafeFirestoreId(job.id, 'job'));
+        }
+      } catch (err) {
+        console.warn('Could not persist jobs to Firestore:', err instanceof Error ? err.message : err);
+      }
+    },
+    [user]
+  );
+
   const handleHunt = useCallback(async () => {
     if (hunting) return;
+    if (!user) {
+      setHuntError('Sign in with Google first to hunt and save screened jobs.');
+      return;
+    }
     setHunting(true);
     setHuntError(null);
     try {
-      const res = await fetch('/api/hunt', {
+      const res = await apiFetch('/api/hunt', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -75,8 +145,10 @@ export default function App() {
       if (!res.ok) {
         throw new Error(data.error || 'Hunt failed. Please check server logs and try again.');
       }
-      setJobs(Array.isArray(data.jobs) ? data.jobs : []);
+      const nextJobs = Array.isArray(data.jobs) ? data.jobs : [];
+      setJobs(nextJobs);
       setSummary(data.summary ?? null);
+      void persistNewJobs(nextJobs);
     } catch (err) {
       setHuntError(
         err instanceof Error ? err.message : 'Unable to fetch and screen live jobs.'
@@ -84,19 +156,33 @@ export default function App() {
     } finally {
       setHunting(false);
     }
-  }, [hunting, greenhouseSlugs, leverSlugs, ashbySlugs, searchQuery, category, regionFocus]);
+  }, [
+    hunting,
+    user,
+    greenhouseSlugs,
+    leverSlugs,
+    ashbySlugs,
+    searchQuery,
+    category,
+    regionFocus,
+    persistNewJobs,
+  ]);
 
-  const handleMergeJobs = useCallback((incoming: JobRecord[]) => {
-    if (incoming.length === 0) return;
-    setJobs((prev) => {
-      const map = new Map<string, JobRecord>();
-      for (const j of incoming) map.set(j.id, j);
-      for (const j of prev) {
-        if (!map.has(j.id)) map.set(j.id, j);
-      }
-      return Array.from(map.values());
-    });
-  }, []);
+  const handleMergeJobs = useCallback(
+    (incoming: JobRecord[]) => {
+      if (incoming.length === 0) return;
+      setJobs((prev) => {
+        const map = new Map<string, JobRecord>();
+        for (const j of incoming) map.set(j.id, j);
+        for (const j of prev) {
+          if (!map.has(j.id)) map.set(j.id, j);
+        }
+        return Array.from(map.values());
+      });
+      void persistNewJobs(incoming);
+    },
+    [persistNewJobs]
+  );
 
   const handleJobAdded = useCallback(
     (job: JobRecord) => {
@@ -113,7 +199,11 @@ export default function App() {
   }, []);
 
   const verifiedJobCount = useMemo(
-    () => jobs.filter((job) => job.active && job.is_safe).length,
+    () =>
+      jobs.filter(
+        (job) =>
+          job.active && job.is_safe && job.verification_status !== 'unverified_flagged'
+      ).length,
     [jobs]
   );
 
@@ -121,7 +211,7 @@ export default function App() {
     <div className="min-h-screen bg-[#0b1120] text-slate-100">
       {/* Top Navigation Bar (Clean 3-Zone Contract) */}
       <header className="sticky top-0 z-30 border-b border-slate-800/80 bg-[#0b1120]/95 backdrop-blur-md">
-        <div className="mx-auto flex h-16 max-w-[1440px] items-center justify-between gap-8 px-4 sm:px-6">
+        <div className="mx-auto flex h-16 max-w-[1440px] items-center justify-between gap-4 px-4 sm:px-6">
           {/* Zone 1: Single wordmark */}
           <a
             href="#job-pool"
@@ -161,7 +251,7 @@ export default function App() {
             </button>
           </nav>
 
-          {/* Zone 3: Single primary action (plus mobile modal triggers) */}
+          {/* Zone 3: Auth & Primary Action */}
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
@@ -177,6 +267,42 @@ export default function App() {
             >
               Bot &amp; Ext
             </button>
+
+            {user ? (
+              <div className="hidden sm:inline-flex items-center gap-2 rounded-lg border border-slate-800 bg-slate-900/70 px-2.5 py-1.5">
+                {user.photoURL ? (
+                  <img
+                    src={user.photoURL}
+                    alt={user.displayName || 'Account'}
+                    className="h-5 w-5 rounded-full object-cover"
+                    referrerPolicy="no-referrer"
+                  />
+                ) : null}
+                <span className="max-w-[120px] truncate text-xs text-slate-200">
+                  {user.displayName || user.email}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void signOutUser()}
+                  title="Sign out"
+                  aria-label="Sign out"
+                  className="text-slate-400 hover:text-slate-100 transition-colors"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void signInWithGoogle()}
+                disabled={!authReady || signingIn}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-medium text-slate-100 transition-colors hover:bg-slate-800 disabled:opacity-60 whitespace-nowrap shrink-0"
+              >
+                <LogIn className="h-3.5 w-3.5" />
+                {signingIn ? 'Signing in...' : 'Sign in'}
+              </button>
+            )}
+
             <button
               type="button"
               onClick={handleHunt}
@@ -188,6 +314,17 @@ export default function App() {
           </div>
         </div>
       </header>
+
+      {authError && (
+        <div className="mx-auto max-w-[1440px] px-4 pt-3 sm:px-6">
+          <div
+            role="alert"
+            className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-2 text-xs text-amber-200"
+          >
+            {authError}
+          </div>
+        </div>
+      )}
 
       {/* Main Two-Column Split Workspace */}
       <main className="mx-auto max-w-[1440px] px-4 py-5 sm:px-6">
