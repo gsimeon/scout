@@ -14,6 +14,7 @@ import type {
   MatchResponse,
   RawJob,
   RegionFocus,
+  VoiceTranslationResponse,
   WebSearchResponse,
   WorkMode,
   WorkModePreference,
@@ -960,3 +961,60 @@ export async function evaluateInterviewAnswer(params: {
   };
 }
 
+const VOICE_TRANSLATION_SCHEMA = {
+  type: 'object',
+  properties: {
+    detected_language: {
+      type: 'string',
+      description: 'Primary spoken language or dialect detected (e.g., Nigerian Pidgin, Yoruba, Igbo, Hausa, English, or mixed code-switching).',
+    },
+    native_transcript: {
+      type: 'string',
+      description: 'Accurate word-for-word transcription in the original spoken language or dialect.',
+    },
+    translation: {
+      type: 'string',
+      description: 'Clear, natural translation into the requested target language.',
+    },
+  },
+  required: ['detected_language', 'native_transcript', 'translation'],
+};
+
+export async function translateVoiceNote(params: {
+  audioBase64: string;
+  audioMimeType?: string;
+  targetLanguage?: string;
+}): Promise<VoiceTranslationResponse> {
+  const safeMime = (params.audioMimeType || 'audio/ogg').split(';')[0].trim() || 'audio/ogg';
+  const targetLanguage = params.targetLanguage?.trim() || 'English';
+
+  const result = await generateStructuredJson<{
+    detected_language: string;
+    native_transcript: string;
+    translation: string;
+  }>({
+    model: 'gemini-helium',
+    systemInstruction:
+      'You are an expert multilingual African language transcription and translation assistant. ' +
+      'You specialize in Nigerian languages (Nigerian Pidgin, Yoruba, Igbo, Hausa), regional accents, and natural code-switching with English. ' +
+      '1. Identify the spoken language(s) accurately in detected_language. ' +
+      '2. Transcribe the spoken audio word-for-word in its original native language/dialect in native_transcript (preserving natural spelling and tone marks when helpful). ' +
+      `3. Provide a clear, natural translation into ${targetLanguage} in translation. If the audio is already fully in ${targetLanguage}, polish the wording lightly for clarity.`,
+    input: [
+      { type: 'audio', mime_type: safeMime, data: params.audioBase64 },
+      {
+        type: 'text',
+        text: `Transcribe this voice note in its original language/dialect and translate it into ${targetLanguage}.`,
+      },
+    ],
+    schema: VOICE_TRANSLATION_SCHEMA,
+    thinkingLevel: 'low',
+  });
+
+  return {
+    detectedLanguage: result.detected_language?.trim() || 'Auto-detected',
+    nativeTranscript: result.native_transcript?.trim() || '',
+    translation: result.translation?.trim() || '',
+    targetLanguage,
+  };
+}

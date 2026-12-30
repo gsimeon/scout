@@ -8,6 +8,7 @@ import {
   markAppliedSchema,
   matchSchema,
   parseCvSchema,
+  voiceTranslateSchema,
   webSearchSchema,
 } from '../server/schemas.ts';
 
@@ -178,6 +179,29 @@ describe('Zod request schemas', () => {
           question: 'Tell me about a tough trade-off you led.',
         }).success
       ).toBe(false);
+    });
+  });
+
+  describe('voiceTranslateSchema', () => {
+    it('accepts valid base64 audio and defaults targetLanguage to English', () => {
+      const parsed = voiceTranslateSchema.safeParse({
+        audioBase64: 'A'.repeat(150),
+        audioMimeType: 'audio/ogg',
+      });
+      expect(parsed.success).toBe(true);
+      if (parsed.success) {
+        expect(parsed.data.targetLanguage).toBe('English');
+      }
+    });
+
+    it('accepts custom target language and rejects empty/too-short audio', () => {
+      expect(
+        voiceTranslateSchema.safeParse({
+          audioBase64: 'A'.repeat(150),
+          targetLanguage: 'Yoruba',
+        }).success
+      ).toBe(true);
+      expect(voiceTranslateSchema.safeParse({ audioBase64: 'too-short' }).success).toBe(false);
     });
   });
 });

@@ -32,6 +32,7 @@ export interface TelegramSession {
   pendingGapQuestion: string | null;
   activeInterview?: ActiveInterviewSession | null;
   alertPreferences?: AlertPreferences;
+  translationTargetLanguage?: string;
   updatedAt: string;
 }
 

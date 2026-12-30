@@ -16,6 +16,7 @@ import {
   runMatch,
   runWebSearch,
   startInterviewSession,
+  translateVoiceNote,
 } from './services/scout.ts';
 import {
   getTelegramPollingStatus,
@@ -39,6 +40,7 @@ import {
   markAppliedSchema,
   matchSchema,
   parseCvSchema,
+  voiceTranslateSchema,
   webSearchSchema,
 } from './schemas.ts';
 import { createRateLimiter } from './middleware/rateLimit.ts';
@@ -90,6 +92,13 @@ const interviewLimiter = createRateLimiter({
   max: 24,
   keyPrefix: 'interview',
   message: 'Interview coach rate limit reached. Please wait a minute before sending more answers.',
+});
+
+const voiceTranslateLimiter = createRateLimiter({
+  windowMs: 5 * 60 * 1000,
+  max: 20,
+  keyPrefix: 'voice-translate',
+  message: 'Voice translation rate limit reached. Please wait a minute before sending more voice notes.',
 });
 
 function timingSafeEqualString(expected: string, actual: string): boolean {
@@ -374,6 +383,24 @@ export function createApiApp(): Express {
       console.error('/api/interview/answer error:', err instanceof Error ? err.message : err);
       res.status(502).json({
         error: err instanceof Error ? err.message : 'Unable to evaluate interview answer right now.',
+      });
+    }
+  });
+
+  app.post('/api/voice/translate', voiceTranslateLimiter, async (req, res) => {
+    const parsed = voiceTranslateSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      const msg = parsed.error.issues[0]?.message || 'Invalid voice translation payload.';
+      res.status(400).json({ error: msg });
+      return;
+    }
+    try {
+      const result = await translateVoiceNote(parsed.data);
+      res.json(result);
+    } catch (err) {
+      console.error('/api/voice/translate error:', err instanceof Error ? err.message : err);
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to transcribe and translate that voice note right now.',
       });
     }
   });

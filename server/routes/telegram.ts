@@ -19,6 +19,7 @@ import {
   runManualJob,
   runMatch,
   startInterviewSession,
+  translateVoiceNote,
 } from '../services/scout.ts';
 import { buildCoverLetterPdfBuffer, buildTailoredCvPdfBuffer } from '../services/pdf.ts';
 import {
@@ -648,6 +649,23 @@ export async function processTelegramUpdate(update: TelegramUpdate): Promise<voi
       const prefs = session.alertPreferences ?? createDefaultAlertPreferences();
       updateTelegramSession(chatId, { alertPreferences: { ...prefs, enabled } });
       await sendText(chatId, formatAlertStatus(chatId));
+    } else if (data.startsWith('lang:')) {
+      const lang = data.slice(5).trim();
+      const allowed: Record<string, string> = {
+        english: 'English',
+        yoruba: 'Yoruba',
+        igbo: 'Igbo',
+        hausa: 'Hausa',
+        pidgin: 'Nigerian Pidgin',
+      };
+      const nextLang = allowed[lang.toLowerCase()];
+      if (nextLang) {
+        updateTelegramSession(chatId, { translationTargetLanguage: nextLang });
+        await sendText(
+          chatId,
+          `Voice-note translation target set to ${nextLang}.\n\nSend any voice note in Nigerian Pidgin, Yoruba, Igbo, Hausa, or English anytime you're not in a /prep interview!`
+        );
+      }
     }
     return;
   }
@@ -668,8 +686,36 @@ export async function processTelegramUpdate(update: TelegramUpdate): Promise<voi
     });
     await sendText(
       chatId,
-      'Welcome to Scout — your ethical, zero-noise job hunter.\n\n1. Choose your work mode below & upload your CV (.pdf / .txt).\n2. Send /hunt & /matches to score live jobs — or paste ANY job link for an instant Cover Letter PDF & Auto-Fill Kit.\n3. Send /prep to practice text or voice-note interviews.\n4. Send /alerts on to get pinged for new Greenhouse/Lever/Ashby roles.',
+      'Welcome to Scout — your ethical, zero-noise job hunter.\n\n1. Choose your work mode below & upload your CV (.pdf / .txt).\n2. Send /hunt & /matches to score live jobs — or paste ANY job link for an instant Cover Letter PDF & Auto-Fill Kit.\n3. Send /prep to practice text or voice-note interviews.\n4. Outside interviews, send any voice note in Pidgin, Yoruba, Igbo, or Hausa to transcribe & translate it (use /translate to pick the target language).\n5. Send /alerts on to get pinged for new Greenhouse/Lever/Ashby roles.',
       workModeKeyboard()
+    );
+  } else if (cmd === '/translate') {
+    const requested = text.split(/\s+/).slice(1).join(' ').trim();
+    const current = session.translationTargetLanguage || 'English';
+    if (requested) {
+      updateTelegramSession(chatId, { translationTargetLanguage: requested.slice(0, 40) });
+      await sendText(
+        chatId,
+        `Voice-note translation target set to ${requested.slice(0, 40)}.\nSend a voice note in Nigerian Pidgin, Yoruba, Igbo, Hausa, or English to transcribe and translate it!`
+      );
+      return;
+    }
+    await sendText(
+      chatId,
+      `Voice Note Translator (Nigerian Languages)\nCurrent target language: ${current}\n\nSend any voice note outside /prep and I'll transcribe the original speech and translate it. Pick a target language below or run /translate <language>:`,
+      {
+        inline_keyboard: [
+          [
+            { text: 'English', callback_data: 'lang:english' },
+            { text: 'Nigerian Pidgin', callback_data: 'lang:pidgin' },
+          ],
+          [
+            { text: 'Yoruba', callback_data: 'lang:yoruba' },
+            { text: 'Igbo', callback_data: 'lang:igbo' },
+            { text: 'Hausa', callback_data: 'lang:hausa' },
+          ],
+        ],
+      }
     );
   } else if (cmd === '/stopprep') {
     updateTelegramSession(chatId, { activeInterview: null });
@@ -954,47 +1000,66 @@ export async function processTelegramUpdate(update: TelegramUpdate): Promise<voi
   } else if (message.voice || message.audio) {
     const media = message.voice ?? message.audio!;
     const active = session.activeInterview;
-    if (!active) {
-      await sendText(
-        chatId,
-        'Send /prep to start a mock interview first, then reply with voice notes or text!'
-      );
-      return;
-    }
-    const job = resolveJobForChat(chatId, active.jobId);
-    if (!job || !session.cvText.trim()) {
-      updateTelegramSession(chatId, { activeInterview: null });
-      await sendText(
-        chatId,
-        'I lost your CV or job context after a restart. Upload your CV and send /prep to start fresh.'
-      );
-      return;
-    }
-    await sendText(chatId, 'Listening to your voice answer & preparing coaching feedback...');
-    const downloaded = await downloadTelegramFileBase64(media.file_id);
     const mimeType = media.mime_type || (message.voice ? 'audio/ogg' : 'audio/mpeg');
-    const feedback = await evaluateInterviewAnswer({
-      cvText: session.cvText,
-      job,
-      mode: active.mode,
-      question: active.currentQuestion,
+
+    if (active) {
+      const job = resolveJobForChat(chatId, active.jobId);
+      if (!job || !session.cvText.trim()) {
+        updateTelegramSession(chatId, { activeInterview: null });
+        await sendText(
+          chatId,
+          'I lost your CV or job context after a restart. Upload your CV and send /prep to start fresh.'
+        );
+        return;
+      }
+      await sendText(chatId, 'Listening to your voice answer & preparing coaching feedback...');
+      const downloaded = await downloadTelegramFileBase64(media.file_id);
+      const feedback = await evaluateInterviewAnswer({
+        cvText: session.cvText,
+        job,
+        mode: active.mode,
+        question: active.currentQuestion,
+        audioBase64: downloaded.base64,
+        audioMimeType: mimeType,
+        questionNumber: active.questionNumber,
+        totalQuestions: active.totalQuestions,
+        previousQuestions: active.previousQuestions,
+      });
+      updateTelegramSession(chatId, {
+        activeInterview: feedback.completed
+          ? null
+          : {
+              ...active,
+              currentQuestion: feedback.next_question || active.currentQuestion,
+              questionNumber: active.questionNumber + 1,
+              previousQuestions: [...active.previousQuestions, feedback.next_question].filter(Boolean),
+            },
+      });
+      await sendInterviewFeedbackToTelegram(chatId, job.title, job.company, feedback);
+      return;
+    }
+
+    const targetLanguage = session.translationTargetLanguage || 'English';
+    await sendText(
+      chatId,
+      `Transcribing & translating your voice note to ${targetLanguage} (Pidgin / Yoruba / Igbo / Hausa)...`
+    );
+    const downloaded = await downloadTelegramFileBase64(media.file_id);
+    const translated = await translateVoiceNote({
       audioBase64: downloaded.base64,
       audioMimeType: mimeType,
-      questionNumber: active.questionNumber,
-      totalQuestions: active.totalQuestions,
-      previousQuestions: active.previousQuestions,
+      targetLanguage,
     });
-    updateTelegramSession(chatId, {
-      activeInterview: feedback.completed
-        ? null
-        : {
-            ...active,
-            currentQuestion: feedback.next_question || active.currentQuestion,
-            questionNumber: active.questionNumber + 1,
-            previousQuestions: [...active.previousQuestions, feedback.next_question].filter(Boolean),
-          },
-    });
-    await sendInterviewFeedbackToTelegram(chatId, job.title, job.company, feedback);
+    const replyLines = [
+      `Detected Language: ${translated.detectedLanguage}`,
+      '',
+      `Original Transcript:\n${translated.nativeTranscript || '(No speech detected)'}`,
+      '',
+      `Translation (${translated.targetLanguage}):\n${translated.translation || '(No translation generated)'}`,
+      '',
+      'Tip: Send /translate to change the target language, or /prep to switch voice notes into interview coaching.',
+    ];
+    await sendText(chatId, replyLines.join('\n'));
   } else if (session.activeInterview && text.length > 0) {
     const active = session.activeInterview;
     const job = resolveJobForChat(chatId, active.jobId);
@@ -1122,7 +1187,7 @@ export async function processTelegramUpdate(update: TelegramUpdate): Promise<voi
   } else if (text.length > 0) {
     await sendText(
       chatId,
-      'Paste any job link for an instant Cover Letter PDF, or send /hunt, /matches, /prep (voice & text interview coach), /alerts on, /autofill, /packjson, or /extension.',
+      'Paste any job link for an instant Cover Letter PDF, send a voice note (Pidgin / Yoruba / Igbo / Hausa) to transcribe & translate, or use /hunt, /matches, /prep, /translate, /alerts on, /autofill, /packjson, or /extension.',
       workModeKeyboard()
     );
   }

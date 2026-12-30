@@ -222,3 +222,9 @@ export interface AlertPreferences {
   lastAlertAt: string | null;
 }
 
+export interface VoiceTranslationResponse {
+  detectedLanguage: string;
+  nativeTranscript: string;
+  translation: string;
+  targetLanguage: string;
+}

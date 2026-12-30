@@ -23,6 +23,7 @@ import type {
   MatchItem,
   MatchResponse,
   RejectionFeedback,
+  VoiceTranslationResponse,
   WorkModePreference,
 } from '../../shared/types.ts';
 import { SAMPLE_PROFESSIONAL_CV } from '../lib/sampleCv.ts';
@@ -132,9 +133,10 @@ export function TelegramSimulator({
     previousQuestions: string[];
   } | null>(null);
   const [isRecording, setIsRecording] = useState(false);
+  const [translationTargetLanguage, setTranslationTargetLanguage] = useState('English');
 
   const [inputText, setInputText] = useState('');
-  const [busyState, setBusyState] = useState<'idle' | 'parsing' | 'matching' | 'drafting' | 'interview' | 'fetching'>('idle');
+  const [busyState, setBusyState] = useState<'idle' | 'parsing' | 'matching' | 'drafting' | 'interview' | 'fetching' | 'translating'>('idle');
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const scrollEndRef = useRef<HTMLDivElement>(null);
@@ -738,23 +740,68 @@ export function TelegramSimulator({
     }
   };
 
+  const submitVoiceTranslation = async (audioBase64: string, audioMimeType: string) => {
+    setBusyState('translating');
+    try {
+      const res = await fetch('/api/voice/translate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          audioBase64,
+          audioMimeType,
+          targetLanguage: translationTargetLanguage,
+        }),
+      });
+      const data = (await res.json()) as VoiceTranslationResponse & { error?: string };
+      if (!res.ok) {
+        throw new Error(data.error || 'Could not transcribe and translate that voice note.');
+      }
+      appendMessage({
+        id: makeId(),
+        sender: 'bot',
+        kind: 'text',
+        text: [
+          `Detected Language: ${data.detectedLanguage}`,
+          '',
+          `Original Transcript:\n${data.nativeTranscript || '(No speech detected)'}`,
+          '',
+          `Translation (${data.targetLanguage}):\n${data.translation || '(No translation generated)'}`,
+          '',
+          'Tip: Type /translate Yoruba (or Igbo, Hausa, Pidgin, English) to switch target language.',
+        ].join('\n'),
+        time: nowTime(),
+      });
+    } catch (err) {
+      appendMessage({
+        id: makeId(),
+        sender: 'bot',
+        kind: 'text',
+        text: err instanceof Error ? err.message : 'Voice translation failed.',
+        time: nowTime(),
+      });
+    } finally {
+      setBusyState('idle');
+    }
+  };
+
   const handleToggleVoiceNote = async () => {
     if (isRecording) {
       mediaRecorderRef.current?.stop();
       setIsRecording(false);
       return;
     }
-    if (!activeInterview || busyState !== 'idle') return;
+    if (busyState !== 'idle') return;
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
       appendMessage({
         id: makeId(),
         sender: 'bot',
         kind: 'text',
-        text: 'Voice recording is not supported in this browser tab. You can type your answer below instead (voice notes work natively on Telegram too).',
+        text: 'Voice recording is not supported in this browser tab. Voice notes work natively in Telegram too!',
         time: nowTime(),
       });
       return;
     }
+    const recordingForInterview = Boolean(activeInterview);
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       mediaStreamRef.current = stream;
@@ -782,10 +829,16 @@ export function TelegramSimulator({
             id: makeId(),
             sender: 'user',
             kind: 'text',
-            text: `🎤 Voice answer (${Math.max(1, Math.round(blob.size / 1024))} KB)`,
+            text: recordingForInterview
+              ? `🎤 Voice answer (${Math.max(1, Math.round(blob.size / 1024))} KB)`
+              : `🎙️ Voice note to translate → ${translationTargetLanguage} (${Math.max(1, Math.round(blob.size / 1024))} KB)`,
             time: nowTime(),
           });
-          void submitInterviewAnswer({ audioBase64: base64, audioMimeType: mimeType });
+          if (recordingForInterview) {
+            void submitInterviewAnswer({ audioBase64: base64, audioMimeType: mimeType });
+          } else {
+            void submitVoiceTranslation(base64, mimeType);
+          }
         };
         reader.readAsDataURL(blob);
       };
@@ -917,6 +970,31 @@ export function TelegramSimulator({
     if (trimmed === '/matches') {
       appendMessage({ id: makeId(), sender: 'user', kind: 'text', text: trimmed, time: nowTime() });
       await handleGetMatches();
+      return;
+    }
+
+    if (trimmed.toLowerCase().startsWith('/translate')) {
+      const requested = trimmed.slice('/translate'.length).trim();
+      appendMessage({ id: makeId(), sender: 'user', kind: 'text', text: trimmed, time: nowTime() });
+      if (requested) {
+        const cleanLang = requested.slice(0, 40);
+        setTranslationTargetLanguage(cleanLang);
+        appendMessage({
+          id: makeId(),
+          sender: 'bot',
+          kind: 'text',
+          text: `Voice-note translation target set to ${cleanLang}. Click the mic icon below to transcribe and translate Nigerian Pidgin, Yoruba, Igbo, Hausa, or English voice notes!`,
+          time: nowTime(),
+        });
+      } else {
+        appendMessage({
+          id: makeId(),
+          sender: 'bot',
+          kind: 'text',
+          text: `Current translation target: ${translationTargetLanguage}.\nClick the mic icon below to record a voice note (Pidgin, Yoruba, Igbo, Hausa, or English), or type /translate Yoruba, /translate Igbo, /translate Hausa, /translate Nigerian Pidgin, or /translate English.`,
+          time: nowTime(),
+        });
+      }
       return;
     }
 
@@ -1315,9 +1393,11 @@ export function TelegramSimulator({
                     ? 'Scoring verified jobs...'
                     : busyState === 'interview'
                       ? 'Evaluating interview answer...'
-                      : busyState === 'fetching'
-                        ? 'Screening job link with Scam Shield...'
-                        : 'Drafting Cover Letter PDF, CV & kit...'}
+                      : busyState === 'translating'
+                        ? `Transcribing & translating to ${translationTargetLanguage}...`
+                        : busyState === 'fetching'
+                          ? 'Screening job link with Scam Shield...'
+                          : 'Drafting Cover Letter PDF, CV & kit...'}
               </span>
             </div>
           </div>
@@ -1384,22 +1464,34 @@ export function TelegramSimulator({
           <Paperclip className="h-4 w-4" />
         </button>
 
-        {activeInterview && (
-          <button
-            type="button"
-            onClick={handleToggleVoiceNote}
-            disabled={busyState !== 'idle'}
-            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg transition-colors ${
-              isRecording
-                ? 'bg-red-600 text-white hover:bg-red-500'
-                : 'text-violet-300 hover:bg-violet-500/20'
-            } disabled:opacity-50`}
-            title={isRecording ? 'Stop recording & submit voice answer' : 'Record voice-note answer'}
-            aria-label={isRecording ? 'Stop recording' : 'Record voice note'}
-          >
-            {isRecording ? <Square className="h-3.5 w-3.5" /> : <Mic className="h-4 w-4" />}
-          </button>
-        )}
+        <button
+          type="button"
+          onClick={handleToggleVoiceNote}
+          disabled={busyState !== 'idle'}
+          className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg transition-colors ${
+            isRecording
+              ? 'bg-red-600 text-white hover:bg-red-500'
+              : activeInterview
+                ? 'text-violet-300 hover:bg-violet-500/20'
+                : 'text-emerald-300 hover:bg-emerald-500/15'
+          } disabled:opacity-50`}
+          title={
+            isRecording
+              ? 'Stop recording & send'
+              : activeInterview
+                ? 'Record voice-note interview answer'
+                : `Translate voice note (Pidgin / Yoruba / Igbo / Hausa → ${translationTargetLanguage})`
+          }
+          aria-label={
+            isRecording
+              ? 'Stop recording'
+              : activeInterview
+                ? 'Record voice-note interview answer'
+                : 'Record voice note to transcribe and translate'
+          }
+        >
+          {isRecording ? <Square className="h-3.5 w-3.5" /> : <Mic className="h-4 w-4" />}
+        </button>
 
         <input
           ref={composerRef}
@@ -1409,12 +1501,14 @@ export function TelegramSimulator({
           disabled={busyState !== 'idle' || isRecording}
           placeholder={
             isRecording
-              ? 'Recording voice answer... click stop to send'
+              ? activeInterview
+                ? 'Recording voice answer... click stop to send'
+                : 'Recording voice note to translate... click stop to send'
               : activeInterview
                 ? 'Type your answer or click the mic icon...'
                 : pendingApply
                   ? 'Type your 30-second answer...'
-                  : 'Paste a job URL, CV text, or /matches...'
+                  : 'Paste a job URL, /matches, /translate, or record audio...'
           }
           className="h-9 flex-1 rounded-lg border border-slate-800 bg-slate-950/75 px-3 text-xs text-slate-100 placeholder:text-slate-500 focus:border-emerald-500/70 focus:outline-none disabled:opacity-60"
         />

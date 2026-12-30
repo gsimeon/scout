@@ -121,4 +121,8 @@ export const interviewAnswerSchema = z
     { message: 'Provide a text answer or a voice recording.' }
   );
 
-
+export const voiceTranslateSchema = z.object({
+  audioBase64: z.string().min(101, 'Audio recording is empty or too short.').max(12_000_000),
+  audioMimeType: z.string().max(80).optional(),
+  targetLanguage: z.string().trim().min(2).max(60).optional().default('English'),
+});

@@ -277,11 +277,12 @@ export function WebhookModal({ open, onClose, telegramConfigured }: WebhookModal
               <span className="font-mono text-slate-300">/packjson</span>,{' '}
               <span className="font-mono text-slate-300">/prep</span>,{' '}
               <span className="font-mono text-slate-300">/stopprep</span>,{' '}
+              <span className="font-mono text-slate-300">/translate</span>,{' '}
               <span className="font-mono text-slate-300">/alerts</span>,{' '}
               <span className="font-mono text-slate-300">/extension</span>.
             </p>
             <p>
-              Inputs: pasted job URLs (instant Cover Letter PDF), PDF/TXT/text CVs, and Telegram voice notes during <span className="font-mono text-slate-300">/prep</span>.
+              Inputs: pasted job URLs (instant Cover Letter PDF), PDF/TXT/text CVs, and voice notes (interview coaching during <span className="font-mono text-slate-300">/prep</span>, or Pidgin/Yoruba/Igbo/Hausa transcription &amp; translation otherwise).
             </p>
             <p>
               Inline callbacks: <span className="font-mono text-slate-300">mode:*</span>,{' '}
@@ -289,6 +290,7 @@ export function WebhookModal({ open, onClose, telegramConfigured }: WebhookModal
               <span className="font-mono text-slate-300">applied:*</span>,{' '}
               <span className="font-mono text-slate-300">prep:*</span>,{' '}
               <span className="font-mono text-slate-300">prepmode:*</span>,{' '}
+              <span className="font-mono text-slate-300">lang:*</span>,{' '}
               <span className="font-mono text-slate-300">alerts:*</span>,{' '}
               <span className="font-mono text-slate-300">reject:*</span>,{' '}
               <span className="font-mono text-slate-300">reason:*</span>.
