@@ -966,7 +966,7 @@ const VOICE_TRANSLATION_SCHEMA = {
   properties: {
     detected_language: {
       type: 'string',
-      description: 'Primary spoken language or dialect detected (e.g., Nigerian Pidgin, Yoruba, Igbo, Hausa, English, or mixed code-switching).',
+      description: 'Primary spoken language or dialect detected (e.g., English, French, Spanish, German, Nigerian Pidgin, Yoruba, Igbo, Hausa, Mandarin, Arabic, or mixed code-switching).',
     },
     native_transcript: {
       type: 'string',
@@ -995,10 +995,10 @@ export async function translateVoiceNote(params: {
   }>({
     model: 'gemini-helium',
     systemInstruction:
-      'You are an expert multilingual African language transcription and translation assistant. ' +
-      'You specialize in Nigerian languages (Nigerian Pidgin, Yoruba, Igbo, Hausa), regional accents, and natural code-switching with English. ' +
-      '1. Identify the spoken language(s) accurately in detected_language. ' +
-      '2. Transcribe the spoken audio word-for-word in its original native language/dialect in native_transcript (preserving natural spelling and tone marks when helpful). ' +
+      'You are an expert global multilingual audio transcription and translation assistant. ' +
+      'You accurately understand world languages (English, French, Spanish, German, Portuguese, Mandarin, Arabic, Hindi, etc.) as well as African/Nigerian languages (Nigerian Pidgin, Yoruba, Igbo, Hausa), regional accents, and natural code-switching. ' +
+      '1. Automatically detect the spoken language(s) accurately in detected_language. ' +
+      '2. Transcribe the spoken audio word-for-word in its original native language/dialect in native_transcript (preserving natural spelling and diacritics/tone marks when helpful). ' +
       `3. Provide a clear, natural translation into ${targetLanguage} in translation. If the audio is already fully in ${targetLanguage}, polish the wording lightly for clarity.`,
     input: [
       { type: 'audio', mime_type: safeMime, data: params.audioBase64 },

@@ -502,6 +502,29 @@ function workModeKeyboard() {
   };
 }
 
+function translationLanguageKeyboard() {
+  return {
+    inline_keyboard: [
+      [
+        { text: '🇺🇸 English', callback_data: 'lang:english' },
+        { text: '🇫🇷 French', callback_data: 'lang:french' },
+      ],
+      [
+        { text: '🇪🇸 Spanish', callback_data: 'lang:spanish' },
+        { text: '🇩🇪 German', callback_data: 'lang:german' },
+      ],
+      [
+        { text: '🇳🇬 Pidgin', callback_data: 'lang:pidgin' },
+        { text: 'Yoruba', callback_data: 'lang:yoruba' },
+      ],
+      [
+        { text: 'Igbo', callback_data: 'lang:igbo' },
+        { text: 'Hausa', callback_data: 'lang:hausa' },
+      ],
+    ],
+  };
+}
+
 export async function processTelegramUpdate(update: TelegramUpdate): Promise<void> {
   if (update.callback_query) {
     const cq = update.callback_query;
@@ -650,20 +673,27 @@ export async function processTelegramUpdate(update: TelegramUpdate): Promise<voi
       updateTelegramSession(chatId, { alertPreferences: { ...prefs, enabled } });
       await sendText(chatId, formatAlertStatus(chatId));
     } else if (data.startsWith('lang:')) {
-      const lang = data.slice(5).trim();
+      const langKey = data.slice(5).trim().toLowerCase();
       const allowed: Record<string, string> = {
         english: 'English',
+        french: 'French',
+        spanish: 'Spanish',
+        german: 'German',
+        portuguese: 'Portuguese',
+        arabic: 'Arabic',
+        mandarin: 'Mandarin',
         yoruba: 'Yoruba',
         igbo: 'Igbo',
         hausa: 'Hausa',
         pidgin: 'Nigerian Pidgin',
+        'nigerian pidgin': 'Nigerian Pidgin',
       };
-      const nextLang = allowed[lang.toLowerCase()];
+      const nextLang = allowed[langKey];
       if (nextLang) {
         updateTelegramSession(chatId, { translationTargetLanguage: nextLang });
         await sendText(
           chatId,
-          `Voice-note translation target set to ${nextLang}.\n\nSend any voice note in Nigerian Pidgin, Yoruba, Igbo, Hausa, or English anytime you're not in a /prep interview!`
+          `Target translation language updated to ${nextLang}.\n\nSend any voice note in any language (French, Spanish, German, English, Pidgin, Yoruba, Igbo, Hausa, and more) whenever you're not in a /prep interview!`
         );
       }
     }
@@ -686,7 +716,7 @@ export async function processTelegramUpdate(update: TelegramUpdate): Promise<voi
     });
     await sendText(
       chatId,
-      'Welcome to Scout — your ethical, zero-noise job hunter.\n\n1. Choose your work mode below & upload your CV (.pdf / .txt).\n2. Send /hunt & /matches to score live jobs — or paste ANY job link for an instant Cover Letter PDF & Auto-Fill Kit.\n3. Send /prep to practice text or voice-note interviews.\n4. Outside interviews, send any voice note in Pidgin, Yoruba, Igbo, or Hausa to transcribe & translate it (use /translate to pick the target language).\n5. Send /alerts on to get pinged for new Greenhouse/Lever/Ashby roles.',
+      'Welcome to Scout — your ethical, zero-noise job hunter.\n\n1. Choose your work mode below & upload your CV (.pdf / .txt).\n2. Send /hunt & /matches to score live jobs — or paste ANY job link for an instant Cover Letter PDF & Auto-Fill Kit.\n3. Send /prep to practice text or voice-note interviews.\n4. Outside interviews, send ANY voice note (English, French, Spanish, German, Pidgin, Yoruba, Igbo, Hausa, etc.) to transcribe & translate it — use /translate to pick the target language.\n5. Send /alerts on to get pinged for new Greenhouse/Lever/Ashby roles.',
       workModeKeyboard()
     );
   } else if (cmd === '/translate') {
@@ -696,26 +726,14 @@ export async function processTelegramUpdate(update: TelegramUpdate): Promise<voi
       updateTelegramSession(chatId, { translationTargetLanguage: requested.slice(0, 40) });
       await sendText(
         chatId,
-        `Voice-note translation target set to ${requested.slice(0, 40)}.\nSend a voice note in Nigerian Pidgin, Yoruba, Igbo, Hausa, or English to transcribe and translate it!`
+        `Voice-note translation target set to ${requested.slice(0, 40)}.\nSend a voice note in any language to transcribe and translate it!`
       );
       return;
     }
     await sendText(
       chatId,
-      `Voice Note Translator (Nigerian Languages)\nCurrent target language: ${current}\n\nSend any voice note outside /prep and I'll transcribe the original speech and translate it. Pick a target language below or run /translate <language>:`,
-      {
-        inline_keyboard: [
-          [
-            { text: 'English', callback_data: 'lang:english' },
-            { text: 'Nigerian Pidgin', callback_data: 'lang:pidgin' },
-          ],
-          [
-            { text: 'Yoruba', callback_data: 'lang:yoruba' },
-            { text: 'Igbo', callback_data: 'lang:igbo' },
-            { text: 'Hausa', callback_data: 'lang:hausa' },
-          ],
-        ],
-      }
+      `Global Voice Note Translator\nCurrent target language: ${current}\n\nSend any voice note outside /prep (French, Spanish, German, English, Pidgin, Yoruba, Igbo, Hausa, and more) and I'll transcribe and translate it. Pick a target language below or run /translate <language>:`,
+      translationLanguageKeyboard()
     );
   } else if (cmd === '/stopprep') {
     updateTelegramSession(chatId, { activeInterview: null });
@@ -1042,7 +1060,7 @@ export async function processTelegramUpdate(update: TelegramUpdate): Promise<voi
     const targetLanguage = session.translationTargetLanguage || 'English';
     await sendText(
       chatId,
-      `Transcribing & translating your voice note to ${targetLanguage} (Pidgin / Yoruba / Igbo / Hausa)...`
+      `Listening to your voice note (translating to ${targetLanguage})...`
     );
     const downloaded = await downloadTelegramFileBase64(media.file_id);
     const translated = await translateVoiceNote({
@@ -1057,9 +1075,9 @@ export async function processTelegramUpdate(update: TelegramUpdate): Promise<voi
       '',
       `Translation (${translated.targetLanguage}):\n${translated.translation || '(No translation generated)'}`,
       '',
-      'Tip: Send /translate to change the target language, or /prep to switch voice notes into interview coaching.',
+      'Tap below to switch target language (or send /translate <language>, or /prep for interview coaching).',
     ];
-    await sendText(chatId, replyLines.join('\n'));
+    await sendText(chatId, replyLines.join('\n'), translationLanguageKeyboard());
   } else if (session.activeInterview && text.length > 0) {
     const active = session.activeInterview;
     const job = resolveJobForChat(chatId, active.jobId);
@@ -1187,7 +1205,7 @@ export async function processTelegramUpdate(update: TelegramUpdate): Promise<voi
   } else if (text.length > 0) {
     await sendText(
       chatId,
-      'Paste any job link for an instant Cover Letter PDF, send a voice note (Pidgin / Yoruba / Igbo / Hausa) to transcribe & translate, or use /hunt, /matches, /prep, /translate, /alerts on, /autofill, /packjson, or /extension.',
+      'Paste any job link for an instant Cover Letter PDF, send any voice note (English, French, Spanish, German, Pidgin, Yoruba, Igbo, Hausa, etc.) to transcribe & translate, or use /hunt, /matches, /prep, /translate, /alerts on, /autofill, /packjson, or /extension.',
       workModeKeyboard()
     );
   }

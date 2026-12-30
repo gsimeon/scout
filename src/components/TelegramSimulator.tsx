@@ -767,7 +767,7 @@ export function TelegramSimulator({
           '',
           `Translation (${data.targetLanguage}):\n${data.translation || '(No translation generated)'}`,
           '',
-          'Tip: Type /translate Yoruba (or Igbo, Hausa, Pidgin, English) to switch target language.',
+          'Tip: Type /translate French (or Spanish, German, Yoruba, Igbo, Hausa, Pidgin, English, etc.) to switch target language.',
         ].join('\n'),
         time: nowTime(),
       });
@@ -983,7 +983,7 @@ export function TelegramSimulator({
           id: makeId(),
           sender: 'bot',
           kind: 'text',
-          text: `Voice-note translation target set to ${cleanLang}. Click the mic icon below to transcribe and translate Nigerian Pidgin, Yoruba, Igbo, Hausa, or English voice notes!`,
+          text: `Voice-note translation target set to ${cleanLang}. Click the mic icon below to transcribe and translate voice notes in any language (French, Spanish, German, English, Pidgin, Yoruba, Igbo, Hausa, and more)!`,
           time: nowTime(),
         });
       } else {
@@ -991,7 +991,7 @@ export function TelegramSimulator({
           id: makeId(),
           sender: 'bot',
           kind: 'text',
-          text: `Current translation target: ${translationTargetLanguage}.\nClick the mic icon below to record a voice note (Pidgin, Yoruba, Igbo, Hausa, or English), or type /translate Yoruba, /translate Igbo, /translate Hausa, /translate Nigerian Pidgin, or /translate English.`,
+          text: `Current translation target: ${translationTargetLanguage}.\nClick the mic icon below to record a voice note in any language, or type /translate French, /translate Spanish, /translate German, /translate Yoruba, /translate Igbo, /translate Hausa, /translate Nigerian Pidgin, or /translate English.`,
           time: nowTime(),
         });
       }
@@ -1480,7 +1480,7 @@ export function TelegramSimulator({
               ? 'Stop recording & send'
               : activeInterview
                 ? 'Record voice-note interview answer'
-                : `Translate voice note (Pidgin / Yoruba / Igbo / Hausa → ${translationTargetLanguage})`
+                : `Translate voice note (any language → ${translationTargetLanguage})`
           }
           aria-label={
             isRecording

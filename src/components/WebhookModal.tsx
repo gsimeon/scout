@@ -282,7 +282,7 @@ export function WebhookModal({ open, onClose, telegramConfigured }: WebhookModal
               <span className="font-mono text-slate-300">/extension</span>.
             </p>
             <p>
-              Inputs: pasted job URLs (instant Cover Letter PDF), PDF/TXT/text CVs, and voice notes (interview coaching during <span className="font-mono text-slate-300">/prep</span>, or Pidgin/Yoruba/Igbo/Hausa transcription &amp; translation otherwise).
+              Inputs: pasted job URLs (instant Cover Letter PDF), PDF/TXT/text CVs, and voice notes (interview coaching during <span className="font-mono text-slate-300">/prep</span>, or global multilingual transcription &amp; translation otherwise).
             </p>
             <p>
               Inline callbacks: <span className="font-mono text-slate-300">mode:*</span>,{' '}
