@@ -1,6 +1,7 @@
 const DEFAULT_SERVER_URL = '';
 
 const serverUrlInput = document.getElementById('serverUrl');
+const accessTokenInput = document.getElementById('accessToken');
 const cvTextInput = document.getElementById('cvText');
 const saveCvBtn = document.getElementById('saveCvBtn');
 const pullLatestBtn = document.getElementById('pullLatestBtn');
@@ -61,6 +62,15 @@ function normalizeServerUrl(raw) {
     throw new Error('Scout App URL must start with https:// or http://.');
   }
   return parsed.origin;
+}
+
+function buildHeaders(extra = {}) {
+  const headers = { ...extra };
+  const token = (accessTokenInput?.value || '').trim();
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  return headers;
 }
 
 function renderQueue(queue, activeId) {
@@ -371,6 +381,7 @@ async function tryQuietSync(origin) {
     const res = await fetch(`${origin}/api/extension/latest-pack${tabUrlParam}`, {
       method: 'GET',
       credentials: 'include',
+      headers: buildHeaders(),
     });
     const ct = (res.headers.get('content-type') || '').toLowerCase();
     if (res.redirected || !ct.includes('application/json') || !res.ok) return;
@@ -391,9 +402,10 @@ async function tryQuietSync(origin) {
 }
 
 async function loadInitialState() {
-  const stored = await chrome.storage.local.get(['serverUrl', 'cvText', 'latestPack', 'packQueue']);
+  const stored = await chrome.storage.local.get(['serverUrl', 'accessToken', 'cvText', 'latestPack', 'packQueue']);
   const origin = stored.serverUrl || DEFAULT_SERVER_URL;
   serverUrlInput.value = origin;
+  if (accessTokenInput) accessTokenInput.value = stored.accessToken || '';
   cvTextInput.value = stored.cvText || '';
   if (Array.isArray(stored.packQueue) && stored.packQueue.length > 0) {
     renderQueue(stored.packQueue, stored.latestPack?.id);
@@ -422,16 +434,20 @@ if (packQueueSelect) {
 saveCvBtn.addEventListener('click', async () => {
   await chrome.storage.local.set({
     serverUrl: serverUrlInput.value.trim(),
+    accessToken: (accessTokenInput?.value || '').trim(),
     cvText: cvTextInput.value.trim(),
   });
-  setStatus('Saved Scout URL and CV locally in Chrome.', 'ok');
+  setStatus('Saved Scout URL, token, and CV locally in Chrome.', 'ok');
 });
 
 pullLatestBtn.addEventListener('click', async () => {
   setBusy(true);
   try {
     const origin = normalizeServerUrl(serverUrlInput.value);
-    await chrome.storage.local.set({ serverUrl: origin });
+    await chrome.storage.local.set({
+      serverUrl: origin,
+      accessToken: (accessTokenInput?.value || '').trim(),
+    });
     setStatus('Pulling latest prepared pack from Scout / Telegram...');
 
     let tabUrlParam = '';
@@ -445,6 +461,7 @@ pullLatestBtn.addEventListener('click', async () => {
     const res = await fetch(`${origin}/api/extension/latest-pack${tabUrlParam}`, {
       method: 'GET',
       credentials: 'include',
+      headers: buildHeaders(),
     });
     const data = await parseScoutJsonResponse(res);
     if (!res.ok) {
@@ -478,7 +495,11 @@ tailorFillBtn.addEventListener('click', async () => {
     if (cvText.length < 40) {
       throw new Error('Paste your CV text above (at least 40 characters) first.');
     }
-    await chrome.storage.local.set({ serverUrl: origin, cvText });
+    await chrome.storage.local.set({
+      serverUrl: origin,
+      accessToken: (accessTokenInput?.value || '').trim(),
+      cvText,
+    });
 
     const tab = await getActiveTab();
     setStatus('Reading current job page...');
@@ -491,7 +512,7 @@ tailorFillBtn.addEventListener('click', async () => {
     const res = await fetch(`${origin}/api/apply-pack`, {
       method: 'POST',
       credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
+      headers: buildHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ cvText, job }),
     });
     const pack = await parseScoutJsonResponse(res);
@@ -559,7 +580,7 @@ if (markAppliedBtn) {
       const res = await fetch(`${origin}/api/extension/mark-applied`, {
         method: 'POST',
         credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
+        headers: buildHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ packId: currentPackData.id }),
       });
       const data = await parseScoutJsonResponse(res);

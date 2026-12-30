@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import express, { type Express } from 'express';
 import {
   getAllJobs,
+  getApplyPackQueue,
   getLastHuntSummary,
   markApplyPackApplied,
   recordApplyPack,
@@ -91,16 +92,39 @@ const interviewLimiter = createRateLimiter({
   message: 'Interview coach rate limit reached. Please wait a minute before sending more answers.',
 });
 
+function timingSafeEqualString(expected: string, actual: string): boolean {
+  const a = Buffer.from(expected, 'utf8');
+  const b = Buffer.from(actual, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
 function verifyCronSecret(req: express.Request): boolean {
   const configured = process.env.CRON_SECRET?.trim();
   if (!configured) return false;
   const bearer = req.header('authorization')?.replace(/^Bearer\s+/i, '').trim() ?? '';
   const header = req.header('x-cron-secret')?.trim() || bearer;
-  const a = Buffer.from(configured, 'utf8');
-  const b = Buffer.from(header, 'utf8');
-  if (a.length !== b.length) return false;
-  return crypto.timingSafeEqual(a, b);
+  return timingSafeEqualString(configured, header);
 }
+
+export function verifyAccessToken(req: express.Request, configuredToken?: string): boolean {
+  const configured = (configuredToken ?? process.env.SCOUT_ACCESS_TOKEN)?.trim();
+  if (!configured) return true;
+  const bearer = req.header('authorization')?.replace(/^Bearer\s+/i, '').trim() ?? '';
+  const header = req.header('x-scout-token')?.trim() || bearer;
+  if (!header) return false;
+  return timingSafeEqualString(configured, header);
+}
+
+export const requireAccessToken: express.RequestHandler = (req, res, next) => {
+  if (!verifyAccessToken(req)) {
+    res.status(401).json({
+      error: 'Valid SCOUT_ACCESS_TOKEN required. Provide it via Authorization: Bearer <token> or X-Scout-Token.',
+    });
+    return;
+  }
+  next();
+};
 
 export function createApiApp(): Express {
   const app = express();
@@ -117,7 +141,7 @@ export function createApiApp(): Express {
     });
   });
 
-  app.get('/api/jobs', (_req, res) => {
+  app.get('/api/jobs', requireAccessToken, (_req, res) => {
     const jobs = getAllJobs();
     const summary = getLastHuntSummary();
     res.json({
@@ -225,9 +249,7 @@ export function createApiApp(): Express {
     }
   });
 
-  app.get('/api/extension/latest-pack', handleGetLatestPack);
-  app.get('/api/extension/download', handleDownloadExtensionZip);
-  app.post('/api/extension/mark-applied', async (req, res) => {
+  const handleMarkApplied: express.RequestHandler = async (req, res) => {
     const parsed = markAppliedSchema.safeParse(req.body ?? {});
     if (!parsed.success) {
       res.status(400).json({ error: 'Invalid pack confirmation payload.' });
@@ -243,7 +265,7 @@ export function createApiApp(): Express {
       try {
         await sendTelegramNotice(
           updated.chatId,
-          `✅ Confirmed Applied via Chrome Extension: ${updated.jobTitle} at ${updated.company}. Great work — send /matches whenever you're ready for the next role.`
+          `✅ Confirmed Applied: ${updated.jobTitle} at ${updated.company}. Great work — send /matches whenever you're ready for the next role.`
         );
         telegramNotified = true;
       } catch (err) {
@@ -251,7 +273,16 @@ export function createApiApp(): Express {
       }
     }
     res.json({ pack: updated, telegramNotified });
+  };
+
+  app.get('/api/packs', requireAccessToken, (_req, res) => {
+    res.json({ queue: getApplyPackQueue() });
   });
+  app.post('/api/packs/mark-applied', requireAccessToken, handleMarkApplied);
+
+  app.get('/api/extension/latest-pack', requireAccessToken, handleGetLatestPack);
+  app.get('/api/extension/download', handleDownloadExtensionZip);
+  app.post('/api/extension/mark-applied', requireAccessToken, handleMarkApplied);
 
   app.post('/api/parse-cv', parseCvLimiter, async (req, res) => {
     const parsed = parseCvSchema.safeParse(req.body ?? {});
@@ -290,12 +321,14 @@ export function createApiApp(): Express {
   app.get('/api/telegram/status', (_req, res) => {
     res.json({
       telegramConfigured: Boolean(process.env.TELEGRAM_BOT_TOKEN?.trim()),
+      webhookSecretConfigured: Boolean(process.env.TELEGRAM_WEBHOOK_SECRET?.trim()),
+      accessTokenConfigured: Boolean(process.env.SCOUT_ACCESS_TOKEN?.trim()),
       polling: getTelegramPollingStatus(),
       serverless: Boolean(process.env.VERCEL),
     });
   });
 
-  app.post('/api/telegram/polling', async (req, res) => {
+  app.post('/api/telegram/polling', requireAccessToken, async (req, res) => {
     const action = req.body?.action;
     if (action === 'stop') {
       res.json({ polling: stopTelegramPolling() });

@@ -140,7 +140,34 @@ export function TelegramSimulator({
   const scrollEndRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLInputElement>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const discardRecordingRef = useRef(false);
   const audioChunksRef = useRef<Blob[]>([]);
+
+  const stopActiveRecording = (discard: boolean) => {
+    discardRecordingRef.current = discard;
+    const recorder = mediaRecorderRef.current;
+    mediaRecorderRef.current = null;
+    if (recorder && recorder.state !== 'inactive') {
+      try {
+        recorder.stop();
+      } catch {
+        // Ignore if recorder already stopped
+      }
+    }
+    const stream = mediaStreamRef.current;
+    mediaStreamRef.current = null;
+    if (stream) {
+      stream.getTracks().forEach((t) => t.stop());
+    }
+    audioChunksRef.current = [];
+  };
+
+  useEffect(() => {
+    return () => {
+      stopActiveRecording(true);
+    };
+  }, []);
 
   useEffect(() => {
     scrollEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
@@ -202,6 +229,7 @@ export function TelegramSimulator({
   };
 
   const resetChat = () => {
+    stopActiveRecording(true);
     setMessages(initialMessages());
     setCvText('');
     setCvLabel(null);
@@ -729,6 +757,8 @@ export function TelegramSimulator({
     }
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      mediaStreamRef.current = stream;
+      discardRecordingRef.current = false;
       const recorder = new MediaRecorder(stream);
       audioChunksRef.current = [];
       recorder.ondataavailable = (ev) => {
@@ -736,6 +766,12 @@ export function TelegramSimulator({
       };
       recorder.onstop = () => {
         stream.getTracks().forEach((t) => t.stop());
+        if (mediaStreamRef.current === stream) mediaStreamRef.current = null;
+        if (mediaRecorderRef.current === recorder) mediaRecorderRef.current = null;
+        if (discardRecordingRef.current) {
+          audioChunksRef.current = [];
+          return;
+        }
         const mimeType = (recorder.mimeType || 'audio/webm').split(';')[0];
         const blob = new Blob(audioChunksRef.current, { type: mimeType });
         const reader = new FileReader();

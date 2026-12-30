@@ -21,6 +21,14 @@ import {
   startInterviewSession,
 } from '../services/scout.ts';
 import { buildCoverLetterPdfBuffer, buildTailoredCvPdfBuffer } from '../services/pdf.ts';
+import {
+  extractFirstHttpUrl,
+  filterAlertJobs,
+  formatAlertStatusText,
+  getDirectFormUrl,
+  normalizeCommand,
+  sanitizeErrorMessage,
+} from '../services/telegramHelpers.ts';
 import { buildExtensionZipBuffer } from './extension.ts';
 
 interface TelegramMessage {
@@ -68,11 +76,22 @@ const REASON_LABELS: Record<string, string> = {
 };
 
 const TELEGRAM_HUNT_COOLDOWN_MS = 60 * 1000;
+const ALERT_RUN_BUDGET_MS = 45 * 1000;
+const MAX_CHATS_PER_ALERT_RUN = 10;
 const lastTelegramHuntByChat = new Map<string, number>();
+let warnedMissingWebhookSecret = false;
 
 function verifyTelegramSecret(req: Request): boolean {
   const configured = process.env.TELEGRAM_WEBHOOK_SECRET?.trim();
-  if (!configured) return true;
+  if (!configured) {
+    if (process.env.VERCEL && !warnedMissingWebhookSecret) {
+      warnedMissingWebhookSecret = true;
+      console.warn(
+        'TELEGRAM_WEBHOOK_SECRET is not set. Configure it in Vercel env vars and pass secret_token to Telegram setWebhook to authenticate incoming webhook requests.'
+      );
+    }
+    return true;
+  }
   const header = req.header('x-telegram-bot-api-secret-token')?.trim() ?? '';
   const a = Buffer.from(configured, 'utf8');
   const b = Buffer.from(header, 'utf8');
@@ -198,33 +217,6 @@ async function sendPdfDocument(
   await sendTelegramDocument(chatId, buffer, fileName, 'application/pdf', caption);
 }
 
-function getDirectFormUrl(rawUrl: string): string {
-  try {
-    const parsed = new URL(rawUrl);
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return rawUrl;
-    if (parsed.hostname.endsWith('lever.co')) {
-      const cleanPath = parsed.pathname.replace(/\/+$/, '');
-      if (!cleanPath.endsWith('/apply') && cleanPath.split('/').filter(Boolean).length >= 2) {
-        parsed.pathname = `${cleanPath}/apply`;
-      }
-      return parsed.toString();
-    }
-    if (parsed.hostname.endsWith('greenhouse.io') && !parsed.hash) {
-      parsed.hash = 'app';
-      return parsed.toString();
-    }
-    if (parsed.hostname.endsWith('ashbyhq.com')) {
-      const cleanPath = parsed.pathname.replace(/\/+$/, '');
-      if (!cleanPath.endsWith('/application') && cleanPath.split('/').filter(Boolean).length >= 2) {
-        parsed.pathname = `${cleanPath}/application`;
-      }
-      return parsed.toString();
-    }
-    return parsed.toString();
-  } catch {
-    return rawUrl;
-  }
-}
 
 async function sendApplyPackToTelegram(
   chatId: string,
@@ -331,37 +323,10 @@ async function sendApplyPackToTelegram(
   }
 }
 
-function extractFirstHttpUrl(text: string): string | null {
-  const match = text.match(/https?:\/\/[^\s<>()"']+/i);
-  if (!match) return null;
-  const cleaned = match[0].replace(/[.,;:!?]+$/, '');
-  try {
-    const parsed = new URL(cleaned);
-    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.toString() : null;
-  } catch {
-    return null;
-  }
-}
-
 function formatAlertStatus(chatId: string): string {
   const session = getTelegramSession(chatId);
   const prefs = session.alertPreferences ?? createDefaultAlertPreferences();
-  return [
-    `Instant Job Alerts: ${prefs.enabled ? 'ON ✅' : 'OFF'}`,
-    `• Work mode: ${session.workModePreference}`,
-    `• Keyword filter: ${prefs.query || '(any matching role)'}`,
-    `• Greenhouse boards: ${prefs.greenhouseSlugs || '(none)'}`,
-    `• Lever boards: ${prefs.leverSlugs || '(none)'}`,
-    `• Ashby boards: ${prefs.ashbySlugs || '(none)'}`,
-    `• Last alert check: ${prefs.lastAlertAt ? new Date(prefs.lastAlertAt).toUTCString() : 'Not yet'}`,
-    '',
-    'Commands:',
-    '/alerts on  — turn on alerts',
-    '/alerts off — pause alerts',
-    '/alerts boards greenhouse monzo,linear',
-    '/alerts query typescript remote',
-    '/alerts test — run a live check right now',
-  ].join('\n');
+  return formatAlertStatusText(prefs, session.workModePreference);
 }
 
 function resolveJobForChat(chatId: string, jobId: string): JobRecord | null {
@@ -392,58 +357,71 @@ async function sendInterviewFeedbackToTelegram(
 
 export async function runInstantJobAlerts(options?: {
   onlyChatId?: string;
-}): Promise<{ chatsChecked: number; alertsSent: number; checkedAt: string }> {
-  const allTargets = options?.onlyChatId
+}): Promise<{
+  chatsChecked: number;
+  totalSubscribed: number;
+  alertsSent: number;
+  stoppedEarlyForBudget: boolean;
+  checkedAt: string;
+}> {
+  const startedAt = Date.now();
+  const checkedAt = new Date(startedAt).toISOString();
+  const rawTargets = options?.onlyChatId
     ? [getTelegramSession(options.onlyChatId)]
     : getAlertSubscribedSessions();
 
-  let alertsSent = 0;
-  const checkedAt = new Date().toISOString();
+  // Check never-checked and oldest-checked chats first so rotating runs stay fair.
+  const orderedTargets = [...rawTargets].sort((a, b) => {
+    const aMs = a.alertPreferences?.lastAlertAt ? Date.parse(a.alertPreferences.lastAlertAt) || 0 : 0;
+    const bMs = b.alertPreferences?.lastAlertAt ? Date.parse(b.alertPreferences.lastAlertAt) || 0 : 0;
+    return aMs - bMs;
+  });
 
-  for (const session of allTargets) {
+  const batchTargets = options?.onlyChatId
+    ? orderedTargets
+    : orderedTargets.slice(0, MAX_CHATS_PER_ALERT_RUN);
+
+  const huntCache = new Map<string, Awaited<ReturnType<typeof runHunt>>>();
+  let chatsChecked = 0;
+  let alertsSent = 0;
+  let stoppedEarlyForBudget = !options?.onlyChatId && orderedTargets.length > batchTargets.length;
+
+  for (const session of batchTargets) {
+    if (!options?.onlyChatId && Date.now() - startedAt >= ALERT_RUN_BUDGET_MS) {
+      stoppedEarlyForBudget = true;
+      break;
+    }
+
     const prefs = session.alertPreferences ?? createDefaultAlertPreferences();
     if (!options?.onlyChatId && !prefs.enabled) continue;
 
-    const hunted = await runHunt({
-      greenhouseSlugs: prefs.greenhouseSlugs || undefined,
-      leverSlugs: prefs.leverSlugs || undefined,
-      ashbySlugs: prefs.ashbySlugs || undefined,
-      query: prefs.query || undefined,
-      regionFocus: prefs.regionFocus,
-    });
+    const cacheKey = JSON.stringify([
+      (prefs.greenhouseSlugs || '').trim().toLowerCase(),
+      (prefs.leverSlugs || '').trim().toLowerCase(),
+      (prefs.ashbySlugs || '').trim().toLowerCase(),
+      (prefs.query || '').trim().toLowerCase(),
+      prefs.regionFocus,
+    ]);
+
+    let hunted = huntCache.get(cacheKey);
+    if (!hunted) {
+      hunted = await runHunt({
+        greenhouseSlugs: prefs.greenhouseSlugs || undefined,
+        leverSlugs: prefs.leverSlugs || undefined,
+        ashbySlugs: prefs.ashbySlugs || undefined,
+        query: prefs.query || undefined,
+        regionFocus: prefs.regionFocus,
+      });
+      huntCache.set(cacheKey, hunted);
+    }
 
     const seen = new Set(prefs.seenJobIds ?? []);
-    const keywords = prefs.query
-      .toLowerCase()
-      .split(/\s+/)
-      .filter((w) => w.length >= 2);
-
-    const freshMatches = hunted.jobs
-      .filter((job) => job.active && job.is_safe && !seen.has(job.id))
-      .filter((job) => {
-        if (session.workModePreference === 'remote') {
-          if (job.work_mode !== 'remote') return false;
-          if (job.eligibility_scope === 'restricted_remote' && !session.includeRestricted) {
-            return false;
-          }
-          return true;
-        }
-        if (session.workModePreference === 'hybrid') {
-          return job.work_mode === 'hybrid' || job.work_mode === 'onsite';
-        }
-        return true;
-      })
-      .filter((job) => {
-        if (keywords.length === 0) return true;
-        const hay = `${job.title} ${job.company} ${job.clean_summary} ${job.location}`.toLowerCase();
-        return keywords.some((kw) => hay.includes(kw));
-      })
-      .sort((a, b) => {
-        const atsRank = (s: string) =>
-          s === 'greenhouse' || s === 'lever' || s === 'ashby' ? 0 : 1;
-        return atsRank(a.source) - atsRank(b.source);
-      })
-      .slice(0, 5);
+    const freshMatches = filterAlertJobs(hunted.jobs, {
+      prefs,
+      workModePreference: session.workModePreference,
+      includeRestricted: session.includeRestricted,
+      limit: 5,
+    });
 
     for (const job of freshMatches) {
       const card = [
@@ -478,9 +456,16 @@ export async function runInstantJobAlerts(options?: {
         lastAlertAt: checkedAt,
       },
     });
+    chatsChecked++;
   }
 
-  return { chatsChecked: allTargets.length, alertsSent, checkedAt };
+  return {
+    chatsChecked,
+    totalSubscribed: rawTargets.length,
+    alertsSent,
+    stoppedEarlyForBudget,
+    checkedAt,
+  };
 }
 
 export interface TelegramPollingStatus {
@@ -502,23 +487,7 @@ const pollingState: TelegramPollingStatus = {
 let pollingAbortController: AbortController | null = null;
 let pollingOffset = 0;
 
-function sanitizeErrorMessage(err: unknown): string {
-  const token = process.env.TELEGRAM_BOT_TOKEN?.trim();
-  let msg = err instanceof Error ? err.message : String(err);
-  if (token) {
-    msg = msg.replaceAll(token, '[REDACTED]');
-  }
-  return msg.slice(0, 220);
-}
 
-function normalizeCommand(raw: string): string {
-  const firstToken = raw.trim().split(/\s+/)[0] ?? '';
-  if (!firstToken.startsWith('/')) return '';
-  return firstToken
-    .toLowerCase()
-    .replace(/@[a-z0-9_]+$/i, '')
-    .replace(/[.,!?;:]+$/g, '');
-}
 
 function workModeKeyboard() {
   return {

@@ -7,6 +7,7 @@ import type {
   JobsPoolResponse,
   RegionFocus,
 } from '../shared/types.ts';
+import { ApplicationTrackerModal } from './components/ApplicationTrackerModal.tsx';
 import { JobPoolPanel } from './components/JobPoolPanel.tsx';
 import { ScoutLogo } from './components/ScoutLogo.tsx';
 import { TelegramSimulator } from './components/TelegramSimulator.tsx';
@@ -27,6 +28,7 @@ export default function App() {
   const [hunting, setHunting] = useState(false);
   const [huntError, setHuntError] = useState<string | null>(null);
   const [webhookOpen, setWebhookOpen] = useState(false);
+  const [trackerOpen, setTrackerOpen] = useState(false);
   const [externalJobRequest, setExternalJobRequest] = useState<{
     job: JobRecord;
     requestId: number;
@@ -145,6 +147,13 @@ export default function App() {
             </a>
             <button
               type="button"
+              onClick={() => setTrackerOpen(true)}
+              className="transition-colors hover:text-slate-100 whitespace-nowrap shrink-0"
+            >
+              Tracker
+            </button>
+            <button
+              type="button"
               onClick={() => setWebhookOpen(true)}
               className="transition-colors hover:text-slate-100 whitespace-nowrap shrink-0"
             >
@@ -152,8 +161,15 @@ export default function App() {
             </button>
           </nav>
 
-          {/* Zone 3: Single primary action (plus mobile webhook trigger) */}
+          {/* Zone 3: Single primary action (plus mobile modal triggers) */}
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setTrackerOpen(true)}
+              className="rounded-lg border border-slate-800 px-3 py-2 text-xs font-medium text-slate-300 transition-colors hover:bg-slate-800 hover:text-slate-100 md:hidden whitespace-nowrap shrink-0"
+            >
+              Tracker
+            </button>
             <button
               type="button"
               onClick={() => setWebhookOpen(true)}
@@ -210,6 +226,11 @@ export default function App() {
           </div>
         </div>
       </main>
+
+      <ApplicationTrackerModal
+        open={trackerOpen}
+        onClose={() => setTrackerOpen(false)}
+      />
 
       <WebhookModal
         open={webhookOpen}

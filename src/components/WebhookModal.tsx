@@ -18,6 +18,8 @@ interface PollingStatus {
 export function WebhookModal({ open, onClose, telegramConfigured }: WebhookModalProps) {
   const [copiedKey, setCopiedKey] = useState<'url' | 'curl' | null>(null);
   const [polling, setPolling] = useState<PollingStatus | null>(null);
+  const [webhookSecretConfigured, setWebhookSecretConfigured] = useState<boolean | null>(null);
+  const [accessTokenConfigured, setAccessTokenConfigured] = useState<boolean | null>(null);
   const [toggling, setToggling] = useState(false);
 
   useEffect(() => {
@@ -27,8 +29,19 @@ export function WebhookModal({ open, onClose, telegramConfigured }: WebhookModal
       try {
         const res = await fetch('/api/telegram/status');
         if (!res.ok) return;
-        const data = (await res.json()) as { polling?: PollingStatus };
-        if (active && data.polling) setPolling(data.polling);
+        const data = (await res.json()) as {
+          polling?: PollingStatus;
+          webhookSecretConfigured?: boolean;
+          accessTokenConfigured?: boolean;
+        };
+        if (!active) return;
+        if (data.polling) setPolling(data.polling);
+        if (typeof data.webhookSecretConfigured === 'boolean') {
+          setWebhookSecretConfigured(data.webhookSecretConfigured);
+        }
+        if (typeof data.accessTokenConfigured === 'boolean') {
+          setAccessTokenConfigured(data.accessTokenConfigured);
+        }
       } catch {
         // Ignore transient status fetch failure
       }
@@ -122,15 +135,45 @@ export function WebhookModal({ open, onClose, telegramConfigured }: WebhookModal
             </p>
           </div>
 
-          <div className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-900/70 px-4 py-3">
-            <span className="text-slate-300">Server Token Status</span>
-            <span
-              className={`font-mono text-xs font-medium ${
-                telegramConfigured ? 'text-emerald-400' : 'text-amber-400'
-              }`}
-            >
-              {telegramConfigured ? 'TELEGRAM_BOT_TOKEN detected' : 'Not configured yet'}
-            </span>
+          <div className="divide-y divide-slate-800/80 rounded-lg border border-slate-800 bg-slate-900/70">
+            <div className="flex items-center justify-between px-4 py-2.5">
+              <span className="text-slate-300">Bot Token Status</span>
+              <span
+                className={`font-mono text-xs font-medium ${
+                  telegramConfigured ? 'text-emerald-400' : 'text-amber-400'
+                }`}
+              >
+                {telegramConfigured ? 'TELEGRAM_BOT_TOKEN detected' : 'Not configured yet'}
+              </span>
+            </div>
+            <div className="flex items-center justify-between px-4 py-2.5">
+              <span className="text-slate-300">Webhook Secret</span>
+              <span
+                className={`font-mono text-xs font-medium ${
+                  webhookSecretConfigured ? 'text-emerald-400' : 'text-amber-300'
+                }`}
+              >
+                {webhookSecretConfigured === null
+                  ? 'Checking...'
+                  : webhookSecretConfigured
+                    ? 'TELEGRAM_WEBHOOK_SECRET set'
+                    : 'Not set (recommended)'}
+              </span>
+            </div>
+            <div className="flex items-center justify-between px-4 py-2.5">
+              <span className="text-slate-300">Personal Access Token</span>
+              <span
+                className={`font-mono text-xs font-medium ${
+                  accessTokenConfigured ? 'text-emerald-400' : 'text-slate-400'
+                }`}
+              >
+                {accessTokenConfigured === null
+                  ? 'Checking...'
+                  : accessTokenConfigured
+                    ? 'SCOUT_ACCESS_TOKEN set'
+                    : 'Open (optional)'}
+              </span>
+            </div>
           </div>
 
           <div className="rounded-lg border border-slate-800 bg-slate-900/70 px-4 py-3 space-y-2">
@@ -229,19 +272,32 @@ export function WebhookModal({ open, onClose, telegramConfigured }: WebhookModal
               Commands: <span className="font-mono text-slate-300">/start</span>,{' '}
               <span className="font-mono text-slate-300">/hunt</span>,{' '}
               <span className="font-mono text-slate-300">/matches</span>,{' '}
+              <span className="font-mono text-slate-300">/apply</span>,{' '}
               <span className="font-mono text-slate-300">/autofill</span>,{' '}
-              <span className="font-mono text-slate-300">/extension</span>, plus text, PDF, or TXT CV messages.
+              <span className="font-mono text-slate-300">/packjson</span>,{' '}
+              <span className="font-mono text-slate-300">/prep</span>,{' '}
+              <span className="font-mono text-slate-300">/stopprep</span>,{' '}
+              <span className="font-mono text-slate-300">/alerts</span>,{' '}
+              <span className="font-mono text-slate-300">/extension</span>.
+            </p>
+            <p>
+              Inputs: pasted job URLs (instant Cover Letter PDF), PDF/TXT/text CVs, and Telegram voice notes during <span className="font-mono text-slate-300">/prep</span>.
             </p>
             <p>
               Inline callbacks: <span className="font-mono text-slate-300">mode:*</span>,{' '}
               <span className="font-mono text-slate-300">apply:*</span>,{' '}
+              <span className="font-mono text-slate-300">applied:*</span>,{' '}
+              <span className="font-mono text-slate-300">prep:*</span>,{' '}
+              <span className="font-mono text-slate-300">prepmode:*</span>,{' '}
+              <span className="font-mono text-slate-300">alerts:*</span>,{' '}
               <span className="font-mono text-slate-300">reject:*</span>,{' '}
               <span className="font-mono text-slate-300">reason:*</span>.
             </p>
             <p className="pt-1">
-              Add <span className="font-mono text-slate-200">TELEGRAM_BOT_TOKEN</span> and optional{' '}
-              <span className="font-mono text-slate-200">TELEGRAM_WEBHOOK_SECRET</span> inside{' '}
-              <span className="text-slate-200">Settings &gt; Secrets</span>.
+              Configure <span className="font-mono text-slate-200">TELEGRAM_BOT_TOKEN</span>,{' '}
+              <span className="font-mono text-slate-200">TELEGRAM_WEBHOOK_SECRET</span>, and optional{' '}
+              <span className="font-mono text-slate-200">SCOUT_ACCESS_TOKEN</span> in{' '}
+              <span className="text-slate-200">Settings &gt; Secrets</span> or Vercel environment variables.
             </p>
           </div>
 

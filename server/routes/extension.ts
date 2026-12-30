@@ -14,7 +14,7 @@ export function extensionCorsMiddleware(req: Request, res: Response, next: NextF
     res.setHeader('Access-Control-Allow-Credentials', 'true');
     res.setHeader('Vary', 'Origin');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Scout-Token');
   }
   if (req.method === 'OPTIONS' && origin && origin.startsWith('chrome-extension://')) {
     res.status(204).end();
