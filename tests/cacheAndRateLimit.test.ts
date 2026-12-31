@@ -1,6 +1,10 @@
 import type { NextFunction, Request, Response } from 'express';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createRateLimiter } from '../server/middleware/rateLimit.ts';
+import {
+  _resetRateLimitWarningsForTests,
+  createRateLimiter,
+  getRateLimitMode,
+} from '../server/middleware/rateLimit.ts';
 import {
   clearFetchCache,
   fetchAllSources,
@@ -94,6 +98,83 @@ describe('createRateLimiter', () => {
     const blocked = createMockRes();
     limiter(createMockReq('10.0.0.1', '198.51.100.1, 10.0.0.1'), blocked.res, next);
     expect(blocked.getStatus()).toBe(429);
+  });
+});
+
+describe('Upstash Redis distributed rate limiter', () => {
+  const originalUrl = process.env.UPSTASH_REDIS_REST_URL;
+  const originalToken = process.env.UPSTASH_REDIS_REST_TOKEN;
+
+  beforeEach(() => {
+    _resetRateLimitWarningsForTests();
+  });
+
+  afterEach(() => {
+    if (originalUrl === undefined) delete process.env.UPSTASH_REDIS_REST_URL;
+    else process.env.UPSTASH_REDIS_REST_URL = originalUrl;
+    if (originalToken === undefined) delete process.env.UPSTASH_REDIS_REST_TOKEN;
+    else process.env.UPSTASH_REDIS_REST_TOKEN = originalToken;
+    vi.unstubAllGlobals();
+  });
+
+  it('reports redis mode only when a valid https URL and token are configured', () => {
+    delete process.env.UPSTASH_REDIS_REST_URL;
+    delete process.env.UPSTASH_REDIS_REST_TOKEN;
+    expect(getRateLimitMode()).toBe('in_memory');
+
+    process.env.UPSTASH_REDIS_REST_URL = 'http://insecure.example.com';
+    process.env.UPSTASH_REDIS_REST_TOKEN = 'test-token';
+    expect(getRateLimitMode()).toBe('in_memory');
+
+    process.env.UPSTASH_REDIS_REST_URL = 'https://example-upstash.upstash.io';
+    expect(getRateLimitMode()).toBe('redis');
+  });
+
+  it('enforces distributed count returned by Upstash pipeline and falls back cleanly on network error', async () => {
+    process.env.UPSTASH_REDIS_REST_URL = 'https://example-upstash.upstash.io';
+    process.env.UPSTASH_REDIS_REST_TOKEN = 'test-token';
+
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify([{ result: 1 }, { result: 1 }]), { status: 200 })
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify([{ result: 3 }, { result: 1 }]), { status: 200 })
+      )
+      .mockRejectedValueOnce(new Error('network timeout'));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const limiter = createRateLimiter({ windowMs: 60_000, max: 2, keyPrefix: 'redis-test' });
+    const req = createMockReq('203.0.113.55');
+
+    // Request 1 allowed (count=1, max=2)
+    await new Promise<void>((resolve) => {
+      const r1 = createMockRes();
+      limiter(req, r1.res, () => {
+        expect(r1.getHeader('x-ratelimit-remaining')).toBe('1');
+        resolve();
+      });
+    });
+
+    // Request 2 blocked (count=3 > max=2)
+    const r2 = createMockRes();
+    const nextBlocked = vi.fn() as unknown as NextFunction;
+    limiter(req, r2.res, nextBlocked);
+    await vi.waitFor(() => {
+      expect(r2.getStatus()).toBe(429);
+    });
+    expect(nextBlocked).not.toHaveBeenCalled();
+    expect(r2.getHeader('x-ratelimit-remaining')).toBe('0');
+
+    // Request 3 Upstash fails -> falls back to in-memory limiter and succeeds
+    await new Promise<void>((resolve) => {
+      const r3 = createMockRes();
+      limiter(req, r3.res, () => {
+        expect(r3.getHeader('x-ratelimit-limit')).toBe('2');
+        resolve();
+      });
+    });
   });
 });
 

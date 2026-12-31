@@ -49,7 +49,7 @@ import {
   voiceTranslateSchema,
   webSearchSchema,
 } from './schemas.ts';
-import { createRateLimiter } from './middleware/rateLimit.ts';
+import { createRateLimiter, getRateLimitMode } from './middleware/rateLimit.ts';
 import {
   apiErrorHandler,
   requestContextMiddleware,
@@ -184,7 +184,7 @@ export function createApiApp(): Express {
       accessTokenConfigured,
       runtime: process.env.VERCEL ? 'vercel-serverless' : 'node',
       storeMode,
-      rateLimitMode: 'in_memory',
+      rateLimitMode: getRateLimitMode(),
       requestId: _req.requestId ?? null,
     });
   });
@@ -203,7 +203,7 @@ export function createApiApp(): Express {
       webhookSecretConfigured: Boolean(process.env.TELEGRAM_WEBHOOK_SECRET?.trim()),
       firestoreAdminStatus,
       durableStoreReady: firestoreAdminStatus === 'ready',
-      rateLimitMode: 'in_memory',
+      rateLimitMode: getRateLimitMode(),
     });
   });
 

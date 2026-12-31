@@ -33,12 +33,39 @@ jobs:
       - name: Run TypeScript check
         run: npm run lint
 
+      - name: Lint Firestore security rules
+        run: npx eslint firestore.rules
+
       - name: Run Vercel production build
         run: npm run vercel-build
 
+  firestore-rules-emulator:
+    name: Firestore Rules Emulator Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Java 21 (for Firestore Emulator)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Run emulator-backed adversarial rules tests
+        run: npm run test:rules
+
   trigger-vercel:
     name: Trigger Vercel Deploy Hook
-    needs: verify
+    needs: [verify, firestore-rules-emulator]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:

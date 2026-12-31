@@ -48,6 +48,8 @@ Copy `.env.example` to `.env` (never commit real secrets):
 | `TELEGRAM_WEBHOOK_SECRET` | **Required in production** | Authenticates `POST /api/telegram` webhook deliveries (returns `503` in prod if unset) |
 | `CRON_SECRET` | Required for `/api/cron/alerts` | Authenticates scheduled alert runs |
 | `SCOUT_ACCESS_TOKEN` | Optional | Enables headless / Chrome extension bearer sync via `Authorization` or `X-Scout-Token` |
+| `UPSTASH_REDIS_REST_URL` | Optional | Enables distributed Upstash Redis rate limiting across instances (HTTPS REST URL) |
+| `UPSTASH_REDIS_REST_TOKEN` | Optional | Server-side bearer token paired with `UPSTASH_REDIS_REST_URL` |
 
 ## Local Development
 
@@ -61,7 +63,8 @@ Runs the Express API and Vite frontend together on `http://localhost:3000`.
 ## Testing & Verification
 
 ```bash
-npm test                     # Vitest unit, schema, feature, and static rules tests
+npm test                     # Vitest unit, schema, feature, isolation, and static rules tests
+npm run test:rules           # Emulator-backed adversarial Firestore rules tests (requires Java 11+)
 npm run lint                 # TypeScript type-checking (tsc --noEmit)
 npx eslint firestore.rules   # Firestore security rules lint
 npm run build                # Vite frontend production build
@@ -100,9 +103,8 @@ npm run vercel-build         # Frontend + Vercel serverless Express bundle
 - **Structured Request Logging:** API requests receive a validated `X-Request-Id` response header and emit JSON logs (`method`, `path`, `status`, `durationMs`, `uid`) without recording headers, tokens, or CV content. Unhandled errors return `{ error, code, requestId }` JSON without stack traces.
 - **External Setup Still Recommended Before Broad Public Launch:**
   1. Grant `roles/datastore.user` to the runtime service account on the Firebase project so `firestoreAdminStatus` switches from `permission_denied` to `ready`.
-  2. Replace in-memory rate limiting (`rateLimitMode: "in_memory"`) with a shared Redis / Upstash store when running multiple serverless instances.
-  3. Run Firestore emulator-backed adversarial tests against `firestore.rules` in CI.
-  4. Execute staging smoke tests for Google sign-in, CV upload, job hunt, apply pack PDF download, Telegram webhook, and Chrome extension sync.
+  2. Set `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` in production so `/api/health` switches from `rateLimitMode: "in_memory"` to `"redis"`.
+  3. Execute staging smoke tests for Google sign-in, CV upload, job hunt, apply pack PDF download, Telegram webhook, and Chrome extension sync.
 
 ## Security Rules Reminder
 
