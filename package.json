@@ -14,7 +14,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:rules:run": "vitest run --config vitest.emulator.config.ts",
-    "test:rules": "npx --yes firebase-tools emulators:exec --only firestore \"npm run test:rules:run\""
+    "test:rules": "npx --yes firebase-tools emulators:exec --project demo-scout-rules-test --only firestore \"npm run test:rules:run\""
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",

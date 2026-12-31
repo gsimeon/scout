@@ -64,7 +64,7 @@ Runs the Express API and Vite frontend together on `http://localhost:3000`.
 
 ```bash
 npm test                     # Vitest unit, schema, feature, isolation, and static rules tests
-npm run test:rules           # Emulator-backed adversarial Firestore rules tests (requires Java 11+)
+npm run test:rules           # Emulator-backed adversarial Firestore rules tests (requires Java 25+)
 npm run lint                 # TypeScript type-checking (tsc --noEmit)
 npx eslint firestore.rules   # Firestore security rules lint
 npm run build                # Vite frontend production build
